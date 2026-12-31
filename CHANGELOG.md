@@ -1,5 +1,17 @@
 # Changelog
 
+[Compare changes](https://github.com/stacksjs/ts-game-engine/compare/v0.1.2...v0.1.3)
+
+## ⚡ Performance Improvements
+
+- **rendering**: cache tree shadow, body, and sway atlas groups ([601754d](https://github.com/stacksjs/ts-game-engine/commit/601754d)) _(by Chris)_
+- **rendering**: cache water/flora/overlay viewports and add stump decay ([8d9c1c1](https://github.com/stacksjs/ts-game-engine/commit/8d9c1c1)) _(by Chris)_
+- **simulation**: cache AI view index and trim digest and logistics work ([7f3df13](https://github.com/stacksjs/ts-game-engine/commit/7f3df13)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/stacksjs/ts-game-engine/compare/v0.1.1...v0.1.2)
 
 ## ✨ Features
