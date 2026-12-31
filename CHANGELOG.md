@@ -1,5 +1,23 @@
 # Changelog
 
+[Compare changes](https://github.com/stacksjs/ts-game-engine/compare/v0.1.1...v0.1.2)
+
+## ✨ Features
+
+- **rendering**: add ship wakes and cache terrain and torso colors ([185051d](https://github.com/stacksjs/ts-game-engine/commit/185051d)) _(by Chris)_
+
+## 🐛 Bug Fixes
+
+- **audio**: remap false alarm cues and keep battle music per faction ([2009626](https://github.com/stacksjs/ts-game-engine/commit/2009626)) _(by Chris)_
+
+## ⚡ Performance Improvements
+
+- **simulation**: cut digest, AI and production allocations ([c6727e0](https://github.com/stacksjs/ts-game-engine/commit/c6727e0)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/stacksjs/ts-game-engine/compare/v0.1.0...v0.1.1)
 
 ## ✨ Features
