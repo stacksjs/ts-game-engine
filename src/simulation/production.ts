@@ -4,7 +4,7 @@ import type { Building, Settler, Stack } from './state'
 import { changed, doorOf, emit, footprint, objectAt, passable, record, room, ruleOf, terrainAt } from './context'
 import { workTicksFor } from './hardcore'
 import { holdsResource, suppliesWater, terrainIs } from './landscapes'
-import { area, DIRECTIONS, indexOf, inside, neighbours } from './geometry'
+import { DIRECTIONS, inside, neighbours } from './geometry'
 import { dropCargo, groundStackAt, slot } from './logistics'
 import { randomInt } from './random'
 import { enterable, reachableTiles, route } from './routing'
@@ -84,37 +84,55 @@ function craftChoice(ctx: Context, b: Building, choices: string[]): { good: stri
   return null
 }
 
-const withinBucketsScratch: number[][] = []
-const withinOutScratch: number[] = []
-
-function within(ctx: Context, b: Building, radius: number): number[] {
-  const map = ctx.state.map, { width, height } = map, wx = b.workArea.x, wy = b.workArea.y
-  // Row-major scan naturally visits tiles in ascending tile index order, so
-  // bucketing by integer hex distance produces the exact (dist, tile) order in O(N).
-  while (withinBucketsScratch.length <= radius) withinBucketsScratch.push([])
-  for (let d = 0; d <= radius; d++) withinBucketsScratch[d]!.length = 0
-  const y0 = Math.max(0, wy - radius), y1 = Math.min(height - 1, wy + radius)
-  let count = 0
-  for (let y = y0; y <= y1; y++) {
-    const dy = y - wy
-    const x0 = Math.max(0, wx + (dy >= 0 ? dy - radius : -radius))
-    const x1 = Math.min(width - 1, wx + (dy >= 0 ? radius : radius + dy))
-    const row = y * width
-    for (let x = x0; x <= x1; x++) {
-      const dx = x - wx
-      const adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy
-      const d = (dx >= 0) === (dy >= 0) ? (adx > ady ? adx : ady) : adx + ady
-      withinBucketsScratch[d]!.push(row + x)
-      count++
+/** Visits tiles within hex `radius` of `b.workArea` in exact ascending `(dist, tile)` order with early stop. */
+function visitWithin(ctx: Context, b: Building, radius: number, visit: (tile: number) => boolean): void {
+  const { width, height } = ctx.state.map, wx = b.workArea.x, wy = b.workArea.y
+  if (wx >= 0 && wx < width && wy >= 0 && wy < height) {
+    if (visit(wy * width + wx)) return
+  }
+  for (let d = 1; d <= radius; d++) {
+    // Top edge: dy = -d, dx in [-d..0]
+    const yTop = wy - d
+    if (yTop >= 0 && yTop < height) {
+      const row = yTop * width
+      const x0 = wx - d < 0 ? 0 : wx - d
+      const x1 = wx >= width ? width - 1 : wx
+      for (let x = x0; x <= x1; x++) if (visit(row + x)) return
+    }
+    // Upper side edges: -d < dy < 0 -> dx = -d, then dx = d + dy
+    const yUpStart = wy - d + 1 < 0 ? 0 : wy - d + 1
+    const yUpEnd = wy - 1 >= height ? height - 1 : wy - 1
+    for (let y = yUpStart; y <= yUpEnd; y++) {
+      const dy = y - wy, row = y * width
+      const lx = wx - d, rx = wx + d + dy
+      if (lx >= 0 && lx < width && visit(row + lx)) return
+      if (rx >= 0 && rx < width && visit(row + rx)) return
+    }
+    // Middle row: dy = 0 -> dx = -d, then dx = +d
+    if (wy >= 0 && wy < height) {
+      const row = wy * width
+      const lx = wx - d, rx = wx + d
+      if (lx >= 0 && lx < width && visit(row + lx)) return
+      if (rx >= 0 && rx < width && visit(row + rx)) return
+    }
+    // Lower side edges: 0 < dy < d -> dx = dy - d, then dx = +d
+    const yLoStart = wy + 1 < 0 ? 0 : wy + 1
+    const yLoEnd = wy + d - 1 >= height ? height - 1 : wy + d - 1
+    for (let y = yLoStart; y <= yLoEnd; y++) {
+      const dy = y - wy, row = y * width
+      const lx = wx + dy - d, rx = wx + d
+      if (lx >= 0 && lx < width && visit(row + lx)) return
+      if (rx >= 0 && rx < width && visit(row + rx)) return
+    }
+    // Bottom edge: dy = +d, dx in [0..d]
+    const yBot = wy + d
+    if (yBot >= 0 && yBot < height) {
+      const row = yBot * width
+      const x0 = wx < 0 ? 0 : wx
+      const x1 = wx + d >= width ? width - 1 : wx + d
+      for (let x = x0; x <= x1; x++) if (visit(row + x)) return
     }
   }
-  withinOutScratch.length = count
-  let pos = 0
-  for (let d = 0; d <= radius; d++) {
-    const bucket = withinBucketsScratch[d]!
-    for (let i = 0; i < bucket.length; i++) withinOutScratch[pos++] = bucket[i]!
-  }
-  return withinOutScratch
 }
 
 function reachable(ctx: Context, s: Settler, from: number, tile: number, adjacent: boolean, comp?: ReadonlySet<number>): boolean {
@@ -138,19 +156,82 @@ function reachable(ctx: Context, s: Settler, from: number, tile: number, adjacen
   return route(ctx, from, tile, { adjacent, territory: s.owner, limit: 4000 }).ok
 }
 
+let harvestSiteStamp = new Uint32Array(0)
+let harvestSiteGen = 0
+
 /** A read-only forecast for a legal proposed site, using the worker's router and only explored land. */
 export function harvestableSite(ctx: Context, owner: number, type: string, x: number, y: number, explored: (tile: number) => boolean, surface: RoutingSurface | undefined = perceivedRouting(ctx, ctx.state.players[owner - 1]!)): boolean {
-  const rule = ctx.building.get(type), map = ctx.state.map, work = rule?.workflow
+  const rule = ctx.buildingRecord[type], map = ctx.state.map, work = rule?.workflow
   if (!rule || work?.kind !== 'harvest') return false
-  const tiles = footprint(rule, { x, y }), door = { x: x + rule.door[0], y: y + rule.door[1] }
-  if (![...tiles, door].every(p => inside(map, p.x, p.y) && explored(indexOf(map, p.x, p.y)))) return false
-  const from = indexOf(map, door.x, door.y)
-  if (map.owner[from] !== owner) return false
-  const site = new Set(tiles.map(p => indexOf(map, p.x, p.y)))
-  const allowed = (tile: number): boolean => explored(tile) && !site.has(tile)
-  return area(map, { x, y }, work.radius).some(tile => explored(tile) && (map.owner[tile] === owner || map.owner[tile] === 0) && (surface ? surface.object(tile) : objectAt(ctx, tile))?.id === work.object
-    && neighbours(map, tile).some(next => allowed(next) && enterable(ctx, next, owner, next, surface))
-    && route(ctx, from, tile, { adjacent: true, territory: owner, limit: 4000, allowed, surface }).ok)
+  const { width, height } = map, size = width * height
+  const doorX = x + rule.door[0], doorY = y + rule.door[1]
+  if (doorX < 0 || doorY < 0 || doorX >= width || doorY >= height) return false
+  const from = doorY * width + doorX
+  if (map.owner[from] !== owner || !explored(from)) return false
+  if (harvestSiteStamp.length < size) { harvestSiteStamp = new Uint32Array(size); harvestSiteGen = 0 }
+  if (++harvestSiteGen === 0xFFFFFFFF) { harvestSiteStamp.fill(0); harvestSiteGen = 1 }
+  const gen = harvestSiteGen, stamp = harvestSiteStamp
+  const fp = rule.footprint
+  for (let i = 0; i < fp.length; i++) {
+    const px = x + fp[i]![0], py = y + fp[i]![1]
+    if (px < 0 || py < 0 || px >= width || py >= height) return false
+    const t = py * width + px
+    if (!explored(t)) return false
+    stamp[t] = gen
+  }
+  const objId = ctx.objectIndex.get(work.object) ?? 0
+  if (!objId) return false
+  const ownerArr = map.owner, mapObj = map.object, raw = surface?.raw
+  const rawVis = raw?.visible, rawExp = raw?.explored, rawMemObj = raw?.memObject, rawMemTerr = raw?.memTerrain, rawBld = raw?.buildings
+  const stepCosts = ctx.terrainStepCost, objBlocks = ctx.objectBlocks, bldArr = ctx.index.buildingAt, terrArr = map.terrain
+  const allowed = (tile: number): boolean => stamp[tile] !== gen && explored(tile)
+  const radius = work.radius
+  const y0 = Math.max(0, y - radius), y1 = Math.min(height - 1, y + radius)
+  for (let ty = y0; ty <= y1; ty++) {
+    const dy = ty - y
+    const x0 = Math.max(0, x + (dy >= 0 ? dy - radius : -radius))
+    const x1 = Math.min(width - 1, x + (dy >= 0 ? radius : radius + dy))
+    const row = ty * width
+    for (let tx = x0; tx <= x1; tx++) {
+      const tile = row + tx
+      const to = ownerArr[tile]
+      if (to !== owner && to !== 0) continue
+      if (!explored(tile)) continue
+      if (raw) {
+        const curObj = (rawExp![tile] === 1 && rawVis![tile] === 0) ? rawMemObj![tile]! : mapObj[tile]!
+        if (curObj !== objId) continue
+      }
+      else if (surface) {
+        if (surface.object(tile)?.id !== work.object) continue
+      }
+      else if (mapObj[tile] !== objId) {
+        continue
+      }
+      let hasEnterableAdj = false
+      for (let d = 0; d < 6; d++) {
+        const nx = tx + DIRECTIONS[d]![0], ny = ty + DIRECTIONS[d]![1]
+        if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue
+        const next = ny * width + nx
+        if (stamp[next] === gen || ownerArr[next] !== owner || !explored(next)) continue
+        if (raw) {
+          if (rawBld![next] !== 0) continue
+          const useMem = rawExp![next] === 1 && rawVis![next] === 0
+          if (stepCosts[useMem ? rawMemTerr![next]! : terrArr[next]!]! === 0) continue
+          if (objBlocks[useMem ? rawMemObj![next]! : mapObj[next]!]! !== 0) continue
+          hasEnterableAdj = true; break
+        }
+        else if (surface) {
+          if (enterable(ctx, next, owner, next, surface)) { hasEnterableAdj = true; break }
+        }
+        else {
+          if (bldArr[next] === 0 && stepCosts[terrArr[next]!]! > 0 && objBlocks[mapObj[next]!] === 0) { hasEnterableAdj = true; break }
+        }
+      }
+      if (!hasEnterableAdj) continue
+      if (route(ctx, from, tile, { adjacent: true, territory: owner, limit: 4000, allowed, surface }).ok) return true
+    }
+  }
+  return false
 }
 
 function plantable(ctx: Context, tile: number, owner: number, allowNonBuildable = false): boolean {
@@ -232,30 +313,30 @@ function outdoor(ctx: Context, b: Building, s: Settler, w: Workflow): string | n
     if (room(output(ctx, b, w.output)) < 1) return 'output-full'
     const objId = ctx.objectIndex.get(object) ?? 0
     const mapOwner = ctx.state.map.owner, mapObj = ctx.state.map.object, claims = ctx.state.claims
-    const tiles = within(ctx, b, w.radius)
+    const isHarvest = w.kind === 'harvest'
     let target: number | undefined
-    for (let i = 0; i < tiles.length; i++) {
-      const t = tiles[i]!
-      if (mapObj[t] !== objId) continue
+    visitWithin(ctx, b, w.radius, (t) => {
+      if (mapObj[t] !== objId) return false
       const tileOwner = mapOwner[t]
-      if (tileOwner !== b.owner && !(w.kind === 'harvest' && tileOwner === 0)) continue
-      if (claims.has(t)) continue
-      if (reachable(ctx, s, door, t, true, getComp())) { target = t; break }
-    }
+      if (tileOwner !== b.owner && !(isHarvest && tileOwner === 0)) return false
+      if (claims.has(t)) return false
+      if (reachable(ctx, s, door, t, true, getComp())) { target = t; return true }
+      return false
+    })
     if (target !== undefined) { output(ctx, b, w.output).reservedIn++; trip(ctx, b, s, target, true, w.work, 'harvest', { output: w.output }); return null }
     if (w.kind === 'harvest') return 'no-resources'
   }
   if (w.kind === 'plant' || w.kind === 'cultivate') {
     const object = w.kind === 'plant' ? w.object : w.plant
     const routed = ctx.rules.plantingRouting === 'reachable', candidates: number[] = []
-    const tiles = within(ctx, b, w.radius)
-    for (let i = 0; i < tiles.length; i++) {
-      const tile = tiles[i]!
-      if (!plantable(ctx, tile, b.owner, w.kind === 'cultivate' && !!w.ground) || !(w.kind === 'cultivate' ? sowable(ctx, tile, w) : !terrainAt(ctx, tile).landscape || terrainIs(terrainAt(ctx, tile), 'grass'))) continue
-      if (routed && !reachable(ctx, s, door, tile, false, getComp())) continue
+    const isCultivate = w.kind === 'cultivate'
+    const needGround = isCultivate && !!w.ground
+    visitWithin(ctx, b, w.radius, (tile) => {
+      if (!plantable(ctx, tile, b.owner, needGround) || !(isCultivate ? sowable(ctx, tile, w) : !terrainAt(ctx, tile).landscape || terrainIs(terrainAt(ctx, tile), 'grass'))) return false
+      if (routed && !reachable(ctx, s, door, tile, false, getComp())) return false
       candidates.push(tile)
-      if (candidates.length === 8) break
-    }
+      return candidates.length === 8
+    })
     // Choose among the nearest free tiles so plantings spread out rather than filling one line.
     while (candidates.length) {
       const pick = candidates.splice(randomInt(ctx.state.random, candidates.length), 1)[0]!
@@ -266,17 +347,16 @@ function outdoor(ctx: Context, b: Building, s: Settler, w: Workflow): string | n
   if (w.kind === 'extract' && !w.food) {
     if (room(output(ctx, b, w.output)) < 1) return 'output-full'
     const map = ctx.state.map, resource = ctx.goodIndex.get(w.resource) ?? 0
-    const tiles = within(ctx, b, w.radius)
     const isWater = w.resource === 'water'
     const claims = ctx.state.claims
     let target: number | undefined
-    for (let i = 0; i < tiles.length; i++) {
-      const t = tiles[i]!
+    visitWithin(ctx, b, w.radius, (t) => {
       const terr = terrainAt(ctx, t)
-      if (!(isWater ? suppliesWater(terr) : terr.water && map.resource[t] === resource && map.resourceAmount[t]! > 0)) continue
-      if (claims.has(t)) continue
-      if (reachable(ctx, s, door, t, true, getComp())) { target = t; break }
-    }
+      if (!(isWater ? suppliesWater(terr) : terr.water && map.resource[t] === resource && map.resourceAmount[t]! > 0)) return false
+      if (claims.has(t)) return false
+      if (reachable(ctx, s, door, t, true, getComp())) { target = t; return true }
+      return false
+    })
     if (target === undefined) return 'no-resources'
     output(ctx, b, w.output).reservedIn++
     trip(ctx, b, s, target, true, w.work, 'extract', { resource: w.resource, output: w.output })

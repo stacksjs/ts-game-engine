@@ -1022,12 +1022,11 @@ export function openSession(
   rules: RulesProfile,
   state: State,
   content: { id: string, digest: string },
-  prepared?: { rulesIdentity?: ReturnType<typeof rulesIdentity>, digest?: Context['digest'] },
+  prepared?: { rulesIdentity?: ReturnType<typeof rulesIdentity> },
 ): Session {
   validateRules(rules)
   if (state.players.some(player => !!player.memory !== !!rules.worldMemory)) throw new TypeError('The world observation history does not belong to these rules.')
   const context = createContext(rules, state)
-  if (prepared?.digest) context.digest = prepared.digest
   let disposed = false
   const identity = { rules: prepared?.rulesIdentity ? { ...prepared.rulesIdentity } : rulesIdentity(rules), content: { ...content } }
   const guard = (): void => { if (disposed) throw new Error('This game session has been disposed.') }
@@ -1047,15 +1046,21 @@ export function openSession(
     }
     grow(context)
     if (state.tick % rules.logistics.assignmentInterval === 0) { staff(context); assignDeliveries(context) }
-    for (const s of state.settlers.values()) tickSettler(context, s)
-    sneak(context)
+    let anyThief = false
+    let anyEffectOrCast = false
+    for (const s of state.settlers.values()) {
+      tickSettler(context, s)
+      if (s.thief) anyThief = true
+      if (s.effects || s.cast) anyEffectOrCast = true
+    }
+    if (anyThief) sneak(context)
     if (state.projectiles?.length) landSiegeShots(context)
     wage(context)
     tickSiege(context)
     tickNaval(context)
     tickTrade(context)
     worship(context)
-    intervene(context)
+    if (anyEffectOrCast || state.eyes?.length) intervene(context)
     work(context)
     advanceMission(context)
     if (state.tick % rules.visibility.interval === 0) updateVisibility(context)
@@ -1287,18 +1292,27 @@ export function view(ctx: Context, playerId: number): PlayerView {
   const signs: Player['signs'] = []
   for (let i = 0; i < player.signs.length; i++) {
     const sign = player.signs[i]!
-    if (sign.until > tick) signs.push({ ...sign })
+    if (sign.until > tick) signs.push({ tile: sign.tile, good: sign.good, amount: sign.amount, until: sign.until })
   }
   const events: GameEvent[] = []
   for (let i = state.events.length - 1; i >= 0 && events.length < 32; i--) {
     const ev = state.events[i]!
-    if (ev.player === playerId) events.push({ ...ev })
+    if (ev.player === playerId) {
+      const copy: GameEvent = { tick: ev.tick, player: ev.player, type: ev.type, text: ev.text }
+      if (ev.tile !== undefined) copy.tile = ev.tile
+      if (ev.entity !== undefined) copy.entity = ev.entity
+      events.push(copy)
+    }
   }
   if (events.length > 1) events.reverse()
   const results: CommandResult[] = []
   for (let i = state.results.length - 1; i >= 0 && results.length < 32; i--) {
     const res = state.results[i]!
-    if (res.player === playerId) results.push({ ...res })
+    if (res.player === playerId) {
+      const copy: CommandResult = { tick: res.tick, player: res.player, seq: res.seq, type: res.type, ok: res.ok }
+      if (res.reason !== undefined) copy.reason = res.reason
+      results.push(copy)
+    }
   }
   if (results.length > 1) results.reverse()
   let religion: PlayerView['religion'] = null
@@ -1334,10 +1348,30 @@ export function view(ctx: Context, playerId: number): PlayerView {
     const p = state.players[i]!
     playerNames[p.id] = p.name
   }
+  let remembered: PlayerView['remembered']
+  if (player.memory) {
+    const mb = player.memory.buildings, ms = player.memory.stacks, msi = player.memory.signs
+    const rBuildings = new Array<NonNullable<Player['memory']>['buildings'][number]>(mb.length)
+    for (let i = 0; i < mb.length; i++) {
+      const b = mb[i]!
+      rBuildings[i] = { id: b.id, owner: b.owner, type: b.type, x: b.x, y: b.y, phase: b.phase, workRemaining: b.workRemaining, elevation: b.elevation }
+    }
+    const rStacks = new Array<NonNullable<Player['memory']>['stacks'][number]>(ms.length)
+    for (let i = 0; i < ms.length; i++) {
+      const st = ms[i]!
+      rStacks[i] = { id: st.id, owner: st.owner, tile: st.tile, good: st.good, amount: st.amount, elevation: st.elevation }
+    }
+    const rSigns = new Array<NonNullable<Player['memory']>['signs'][number]>(msi.length)
+    for (let i = 0; i < msi.length; i++) {
+      const sign = msi[i]!
+      rSigns[i] = { tile: sign.tile, good: sign.good, amount: sign.amount, elevation: sign.elevation }
+    }
+    remembered = { buildings: rBuildings, stacks: rStacks, signs: rSigns }
+  }
   return {
     tick, player: playerId, width, height, explored: exp.slice(), visible: vis.slice(), owner,
     settlers, buildings, stacks,
-    ...(player.memory ? { remembered: { buildings: player.memory.buildings.map(b => ({ ...b })), stacks: player.memory.stacks.map(st => ({ ...st })), signs: player.memory.signs.map(sign => ({ ...sign })) } } : {}),
+    ...(remembered ? { remembered } : {}),
     ...(eyes ? { eyes } : {}),
     projectiles,
     ...(siege ? { siege } : {}),
