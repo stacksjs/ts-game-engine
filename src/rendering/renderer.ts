@@ -1968,6 +1968,15 @@ export function createRenderer(canvas: HTMLCanvasElement) {
     return scratchMaskHit
   }
   const settlerKeyCache = new Map<string, string>()
+  let treeShadowGroups: (({ frames: AtlasFrame[], image: CanvasImageSource } | null) | undefined)[] = new Array(7).fill(undefined)
+  let treeBodyGroups: (({ frames: AtlasFrame[], image: CanvasImageSource } | null) | undefined)[] = new Array(7).fill(undefined)
+  let treeSwayGroups: (({ frames: AtlasFrame[], image: CanvasImageSource } | null) | undefined)[] = new Array(7).fill(undefined)
+  const TREE_BODY_KEYS = ['tree-0', 'tree-1', 'tree-2', 'tree-3', 'tree-4', 'tree-5', 'tree-6'] as const
+  const clearTreeCaches = (): void => {
+    treeShadowGroups = new Array(7).fill(undefined)
+    treeBodyGroups = new Array(7).fill(undefined)
+    treeSwayGroups = new Array(7).fill(undefined)
+  }
   const choppingTrees = new Map<number, { speciesIdx: number, viewX: number, viewY: number, lastTick: number }>()
   const felledTreeStumps = new Map<number, { speciesIdx: number, viewX: number, viewY: number, felledTick: number }>()
   let lastStumpSweepTick = -1
@@ -2137,7 +2146,7 @@ export function createRenderer(canvas: HTMLCanvasElement) {
           if (!ov || !atlas) return
           if (!atlas.overlays) atlas.overlays = atlas.overlay ? [atlas.overlay] : []
           if (!atlas.overlays.includes(ov)) atlas.overlays.push(ov)
-          clearTinted(); overlayIcons.clear(); frameIndexCache.clear(); groupCache.clear(); directGroupCache.clear(); settlerKeyCache.clear()
+          clearTinted(); overlayIcons.clear(); frameIndexCache.clear(); groupCache.clear(); directGroupCache.clear(); settlerKeyCache.clear(); clearTreeCaches()
         })
       }
     }
@@ -2933,18 +2942,26 @@ export function createRenderer(canvas: HTMLCanvasElement) {
       }
       case 'tree': {
         // Authentic 1998 0x5982 cast shadow under every tree (DAT 01 seqs 1,2,4,7,8,16,17).
-        const speciesIdx = item.sprite.charCodeAt(0) === 116 && item.sprite.charCodeAt(4) === 45 ? (item.sprite.charCodeAt(5) - 48) : 0
-        const shKey = speciesIdx >= 0 && speciesIdx < TREE_SHADOW_KEYS.length ? TREE_SHADOW_KEYS[speciesIdx]! : shadowKeyOf(item.sprite)
-        const shHit = frameWithSource(shKey, 0)
-        if (shHit?.frame.width) drawFrame(shHit.frame, item.view, 1, 1, shHit.image)
+        const speciesIdx = item.sprite.charCodeAt(0) === 116 && item.sprite.charCodeAt(4) === 45 ? (item.sprite.charCodeAt(5) - 48) : -1
+        if (speciesIdx >= 0 && speciesIdx < 7) {
+          let shGrp = treeShadowGroups[speciesIdx]
+          if (shGrp === undefined) { shGrp = resolveGroup(TREE_SHADOW_KEYS[speciesIdx]!); treeShadowGroups[speciesIdx] = shGrp }
+          const shf = shGrp?.frames[0]
+          if (shf?.width) drawFrame(shf, item.view, 1, 1, shGrp!.image)
+        }
+        else {
+          const shHit = frameWithSource(shadowKeyOf(item.sprite), 0)
+          if (shHit?.frame.width) drawFrame(shHit.frame, item.view, 1, 1, shHit.image)
+        }
         const chop = item.chopProgress
         if (chop !== undefined && chop > 0 && !frameReduceMotion) {
+          const safeIdx = speciesIdx >= 0 && speciesIdx < TREE_CHANGE_SPECIES.length ? speciesIdx : 0
           if (chop >= 0.45 && item.tile !== undefined) {
-            choppingTrees.set(item.tile, { speciesIdx: speciesIdx >= 0 && speciesIdx < TREE_CHANGE_SPECIES.length ? speciesIdx : 0, viewX: item.view.x, viewY: item.view.y, lastTick: lastStumpSweepTick })
+            choppingTrees.set(item.tile, { speciesIdx: safeIdx, viewX: item.view.x, viewY: item.view.y, lastTick: lastStumpSweepTick })
           }
           const px = camera.x + item.view.x * z, py = camera.y + item.view.y * z
           // Authentic 1998 tree-felling sequences (DAT 01:3, 6, 9, 18 frames 0..3: falling trunk).
-          const changeIdx = TREE_CHANGE_SPECIES[speciesIdx] ?? 0
+          const changeIdx = TREE_CHANGE_SPECIES[safeIdx] ?? 0
           const changeGroup = lookupDirect(TREE_CHANGE_KEYS[changeIdx]!)
           if (changeGroup && changeGroup.frames.length >= 4) {
             const idx = Math.min(3, Math.floor(chop * 4))
@@ -3008,11 +3025,21 @@ export function createRenderer(canvas: HTMLCanvasElement) {
           return
         }
         // Authentic 1998 17-frame standing tree wind-sway loop (DAT 01:1,2,4,7,8,16,17) when in motion.
-        if (!frameReduceMotion && z >= 0.55 && speciesIdx >= 0 && speciesIdx < TREE_SWAY_KEYS.length) {
-          const swayGroup = lookupDirect(TREE_SWAY_KEYS[speciesIdx]!)
-          if (swayGroup && swayGroup.frames.length > 1) {
-            const swayIdx = (Math.floor(frameTime * 0.0085) + (item.tile ?? 0) * 167) % swayGroup.frames.length
-            drawFrame(swayGroup.frames[swayIdx]!, item.view, 1, 1, swayGroup.image)
+        if (speciesIdx >= 0 && speciesIdx < 7) {
+          if (!frameReduceMotion && z >= 0.55) {
+            let swayGroup = treeSwayGroups[speciesIdx]
+            if (swayGroup === undefined) { swayGroup = lookupDirect(TREE_SWAY_KEYS[speciesIdx]!); treeSwayGroups[speciesIdx] = swayGroup }
+            if (swayGroup && swayGroup.frames.length > 1) {
+              const swayIdx = (Math.floor(frameTime * 0.0085) + (item.tile ?? 0) * 167) % swayGroup.frames.length
+              drawFrame(swayGroup.frames[swayIdx]!, item.view, 1, 1, swayGroup.image)
+              return
+            }
+          }
+          let bodyGroup = treeBodyGroups[speciesIdx]
+          if (bodyGroup === undefined) { bodyGroup = resolveGroup(TREE_BODY_KEYS[speciesIdx]!); treeBodyGroups[speciesIdx] = bodyGroup }
+          if (bodyGroup?.frames.length) {
+            const len = bodyGroup.frames.length
+            drawFrame(bodyGroup.frames[((item.frame % len) + len) % len]!, item.view, 1, 1, bodyGroup.image)
             return
           }
         }
@@ -4388,8 +4415,8 @@ export function createRenderer(canvas: HTMLCanvasElement) {
     popup,
     effect: triggerEffect,
     hasActivePings: () => pings.length > 0 || vfx.activeCount > 0 || vfx.activePopups > 0 || vfx.shake > 0.05,
-    setAssets(value: Atlas) { siegeArt.dispose(); settlementArt.dispose(); clearTinted(); overlayIcons.clear(); frameIndexCache.clear(); groupCache.clear(); directGroupCache.clear(); settlerKeyCache.clear(); borderBodyCache = undefined; borderMaskCache = undefined; borderTintedCache = []; factionOverlayRequested.clear(); atlas = value; terrain.setAssets(value) },
-    setOverlay(overlay: AtlasOverlay | null) { if (atlas) atlas.overlay = overlay; clearTinted(); overlayIcons.clear(); frameIndexCache.clear(); groupCache.clear(); directGroupCache.clear(); settlerKeyCache.clear(); borderBodyCache = undefined; borderMaskCache = undefined; borderTintedCache = [] },
+    setAssets(value: Atlas) { siegeArt.dispose(); settlementArt.dispose(); clearTinted(); overlayIcons.clear(); frameIndexCache.clear(); groupCache.clear(); directGroupCache.clear(); settlerKeyCache.clear(); clearTreeCaches(); borderBodyCache = undefined; borderMaskCache = undefined; borderTintedCache = []; factionOverlayRequested.clear(); atlas = value; terrain.setAssets(value) },
+    setOverlay(overlay: AtlasOverlay | null) { if (atlas) atlas.overlay = overlay; clearTinted(); overlayIcons.clear(); frameIndexCache.clear(); groupCache.clear(); directGroupCache.clear(); settlerKeyCache.clear(); clearTreeCaches(); borderBodyCache = undefined; borderMaskCache = undefined; borderTintedCache = [] },
     setPlayerSlots(slots: readonly number[]) { playerSlots = slots; ownerColors = []; borderTintedCache = []; terrain.clear() },
     setQuality(next: GraphicsQuality) { if (quality !== next) { quality = next; resize() } },
     getQuality: () => quality,
