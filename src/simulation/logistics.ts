@@ -535,10 +535,24 @@ export function assignDeliveries(ctx: Context): void {
       }
       if (!options.length) continue
       if (options.length > 1) {
-        options.sort((a, b) => {
-          const ax = a.tile % width, bx = b.tile % width
-          return hexDistXY(ax, (a.tile - ax) / width, doorX, doorY) - hexDistXY(bx, (b.tile - bx) / width, doorX, doorY) || a.id - b.id
-        })
+        if (deliveryOptionDistsScratch.length < options.length) deliveryOptionDistsScratch = new Int32Array(Math.max(32, options.length * 2))
+        const dists = deliveryOptionDistsScratch
+        for (let i = 0; i < options.length; i++) {
+          const t = options[i]!.tile, ax = t % width
+          dists[i] = hexDistXY(ax, (t - ax) / width, doorX, doorY)
+        }
+        // Insertion sort by (dist, id) without per-comparison hexDistXY or comparator closure allocations.
+        for (let i = 1; i < options.length; i++) {
+          const opt = options[i]!, d = dists[i]!, id = opt.id
+          let j = i - 1
+          while (j >= 0 && (dists[j]! > d || (dists[j] === d && options[j]!.id > id))) {
+            options[j + 1] = options[j]!
+            dists[j + 1] = dists[j]!
+            j--
+          }
+          options[j + 1] = opt
+          dists[j + 1] = d
+        }
       }
       // Non-storage requests always deliver to the same building stack across all units of `need`.
       const fixedSlot = request.storage ? null : target(ctx, request)
@@ -597,11 +611,18 @@ export function assignDeliveries(ctx: Context): void {
   }
 }
 
+let deliveryOptionDistsScratch = new Int32Array(32)
+const cancelJobsScratch: Job[] = []
+
 export function cancelJobsFor(ctx: Context, building: Building, reason: string): void {
   const list = ctx.index.buildingStacks.get(building.id)
   const ids = new Set<number>()
   if (list) for (let i = 0; i < list.length; i++) ids.add(list[i]!.id)
-  for (const job of [...ctx.state.jobs.values()]) if (ids.has(job.source) || (job.kind === 'deliver' && ids.has(job.target)) || (job.kind === 'equip' && job.building === building.id)) cancelJob(ctx, job, reason)
+  cancelJobsScratch.length = 0
+  for (const job of ctx.state.jobs.values()) {
+    if (ids.has(job.source) || (job.kind === 'deliver' && ids.has(job.target)) || (job.kind === 'equip' && job.building === building.id)) cancelJobsScratch.push(job)
+  }
+  for (let i = 0; i < cancelJobsScratch.length; i++) cancelJob(ctx, cancelJobsScratch[i]!, reason)
 }
 
 export function moveStackGoodsToGround(ctx: Context, building: Building, role: Stack['role'] | null): void {

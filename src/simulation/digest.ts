@@ -568,9 +568,32 @@ function isLatin1(s: string): boolean {
 }
 
 function visitStringRecord(rec: Record<string, string>): void {
+  let k0: string | undefined, k1: string | undefined, k2: string | undefined, kCount = 0
+  for (const k in rec) {
+    if (rec[k] === undefined) continue
+    if (kCount === 0) k0 = k
+    else if (kCount === 1) k1 = k
+    else if (kCount === 2) k2 = k
+    kCount++
+    if (kCount > 3) break
+  }
+  if (kCount === 0) { ascii(0x7B); ascii(0x7D); return }
+  if (kCount === 1) { ascii(0x7B); quoted(k0!); ascii(0x3A); quoted(rec[k0!]!); ascii(0x7D); return }
+  if (kCount === 2) {
+    const a = k0! < k1! ? k0! : k1!, b = k0! < k1! ? k1! : k0!
+    ascii(0x7B); quoted(a); ascii(0x3A); quoted(rec[a]!); ascii(0x2C); quoted(b); ascii(0x3A); quoted(rec[b]!); ascii(0x7D)
+    return
+  }
+  if (kCount === 3) {
+    let a = k0!, b = k1!, c = k2!
+    if (a > b) { const t = a; a = b; b = t }
+    if (b > c) { const t = b; b = c; c = t }
+    if (a > b) { const t = a; a = b; b = t }
+    ascii(0x7B); quoted(a); ascii(0x3A); quoted(rec[a]!); ascii(0x2C); quoted(b); ascii(0x3A); quoted(rec[b]!); ascii(0x2C); quoted(c); ascii(0x3A); quoted(rec[c]!); ascii(0x7D)
+    return
+  }
   const keys = Object.keys(rec)
-  if (keys.length === 0) { ascii(0x7B); ascii(0x7D); return }
-  if (keys.length > 1) keys.sort()
+  keys.sort()
   ascii(0x7B)
   let first = true
   for (let i = 0; i < keys.length; i++) {
@@ -583,6 +606,39 @@ function visitStringRecord(rec: Record<string, string>): void {
     quoted(member)
   }
   ascii(0x7D)
+}
+
+function visitScalar(v: number | string): void {
+  if (typeof v === 'number') int(v)
+  else quoted(v)
+}
+
+function visitOpArgs(args: Record<string, number | string>): void {
+  let k0: string | undefined, k1: string | undefined, k2: string | undefined, kCount = 0
+  for (const k in args) {
+    if (args[k] === undefined) continue
+    if (kCount === 0) k0 = k
+    else if (kCount === 1) k1 = k
+    else if (kCount === 2) k2 = k
+    kCount++
+    if (kCount > 3) break
+  }
+  if (kCount === 0) { ascii(0x7B); ascii(0x7D); return }
+  if (kCount === 1) { ascii(0x7B); quoted(k0!); ascii(0x3A); visitScalar(args[k0!]!); ascii(0x7D); return }
+  if (kCount === 2) {
+    const a = k0! < k1! ? k0! : k1!, b = k0! < k1! ? k1! : k0!
+    ascii(0x7B); quoted(a); ascii(0x3A); visitScalar(args[a]!); ascii(0x2C); quoted(b); ascii(0x3A); visitScalar(args[b]!); ascii(0x7D)
+    return
+  }
+  if (kCount === 3) {
+    let a = k0!, b = k1!, c = k2!
+    if (a > b) { const t = a; a = b; b = t }
+    if (b > c) { const t = b; b = c; c = t }
+    if (a > b) { const t = a; a = b; b = t }
+    ascii(0x7B); quoted(a); ascii(0x3A); visitScalar(args[a]!); ascii(0x2C); quoted(b); ascii(0x3A); visitScalar(args[b]!); ascii(0x2C); quoted(c); ascii(0x3A); visitScalar(args[c]!); ascii(0x7D)
+    return
+  }
+  visit(args)
 }
 
 function visitMission(m: MissionState): void {
@@ -1159,7 +1215,7 @@ function visitOp(op: Op): void {
     return
   }
   if (op.op === 'do') {
-    if (op.args !== undefined) { asciiText('{"args":'); visit(op.args); asciiText(',"effect":') }
+    if (op.args !== undefined) { asciiText('{"args":'); visitOpArgs(op.args); asciiText(',"effect":') }
     else asciiText('{"effect":')
     quoted(op.effect)
     asciiText(',"op":"do"}')
@@ -1502,8 +1558,8 @@ function combine(state: State, hashes: Uint32Array): string {
   }
   ascii(0x5D)
   if (state.depletion !== undefined) { asciiText(',"depletion":'); quoted(state.depletion) }
-  if (state.diplomacy) { asciiText(',"diplomacy":'); visit(state.diplomacy) }
-  if (state.diplomacyOffers) { asciiText(',"diplomacyOffers":'); visit(state.diplomacyOffers) }
+  if (state.diplomacy) { asciiText(',"diplomacy":'); visitStringRecord(state.diplomacy) }
+  if (state.diplomacyOffers) { asciiText(',"diplomacyOffers":'); visitStringRecord(state.diplomacyOffers) }
   if (state.donkeys) {
     asciiText(',"donkeys":[')
     for (let i = 0; i < state.donkeys.length; i++) { if (i > 0) ascii(0x2C); visitDonkey(state.donkeys[i]!) }

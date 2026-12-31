@@ -310,6 +310,7 @@ export function orderGarrison(ctx: Context, player: number, value: Record<string
 const stationFortsScratch: Building[] = []
 const stationAssignedByFortPool = new Map<number, Settler[]>()
 const stationFreeByOwnerPool = new Map<number, Settler[]>()
+const stationActiveByOwnerPool = new Map<number, Building[]>()
 const stationEnemyDistScratch = new Map<number, number>()
 const autoRetreatBusyHutsScratch = new Set<number>()
 const stationFreeScratch: Settler[] = []
@@ -351,13 +352,21 @@ function station(ctx: Context): void {
   const orderedForts = forts
   if (anyBorderFirst) {
     stationEnemyDistScratch.clear()
+    for (const list of stationActiveByOwnerPool.values()) list.length = 0
+    for (const other of ctx.state.buildings.values()) {
+      if (other.phase !== 'active') continue
+      let list = stationActiveByOwnerPool.get(other.owner)
+      if (!list) { list = []; stationActiveByOwnerPool.set(other.owner, list) }
+      list.push(other)
+    }
     const enemyDist = (fort: Building): number => {
       const cached = stationEnemyDistScratch.get(fort.id)
       if (cached !== undefined) return cached
       let best = Infinity
-      for (const other of ctx.state.buildings.values()) {
-        if (other.owner !== fort.owner && other.phase === 'active' && hostile(ctx.state, fort.owner, other.owner)) {
-          const d = distance(fort, other)
+      for (const [owner, list] of stationActiveByOwnerPool) {
+        if (owner === fort.owner || !list.length || !hostile(ctx.state, fort.owner, owner)) continue
+        for (let i = 0; i < list.length; i++) {
+          const d = distance(fort, list[i]!)
           if (d < best) best = d
         }
       }
@@ -1275,14 +1284,14 @@ export function redraw(ctx: Context, captured: Building): void {
   }
   claimSupplies(ctx)
   state.navigation++
-  for (const b of [...state.buildings.values()]) {
+  for (const b of state.buildings.values()) {
     const rule = ruleOf(ctx, b)
     if (rule.military && b.phase === 'active') continue
     if (rule.footprint.every(([dx, dy]) => map.owner[tileOf(ctx, { x: b.x + dx, y: b.y + dy })] === b.owner)) continue
     cancelJobsFor(ctx, b, 'land lost')
-    for (const s of [...state.settlers.values()]) if (s.workplace === b.id || s.inside === b.id) release(ctx, s, 'land lost')
+    for (const s of state.settlers.values()) if (s.workplace === b.id || s.inside === b.id) release(ctx, s, 'land lost')
     moveStackGoodsToGround(ctx, b, null)
-    for (const [t, id] of [...state.claims]) if (state.settlers.get(id)?.workplace === b.id) state.claims.delete(t)
+    for (const [t, id] of state.claims) if (state.settlers.get(id)?.workplace === b.id) state.claims.delete(t)
     if (ctx.rules.healerOrders && rule.heal) {
       for (const s of state.settlers.values()) if (s.soldier?.treatment === b.id) endTreatment(s)
     }

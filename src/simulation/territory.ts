@@ -272,9 +272,15 @@ effects.set('survey', (ctx, s) => {
   const tile = tileOf(ctx, s), map = ctx.state.map, player = ctx.state.players[s.owner - 1]!
   if (!terrainIs(terrainAt(ctx, tile), 'mountain')) return true
   const good = map.resource[tile] ? ctx.rules.goods[map.resource[tile]! - 1]! : null
-  player.signs = player.signs.filter(sign => sign.tile !== tile && sign.until > ctx.state.tick)
-  player.signs.push({ tile, good, amount: good ? map.resourceAmount[tile]! : 0, until: ctx.state.tick + ctx.rules.survey.signTicks })
-  if (player.signs.length > 512) player.signs.splice(0, player.signs.length - 512)
+  const signs = player.signs, tick = ctx.state.tick
+  let w = 0
+  for (let i = 0; i < signs.length; i++) {
+    const sign = signs[i]!
+    if (sign.tile !== tile && sign.until > tick) signs[w++] = sign
+  }
+  signs.length = w
+  signs.push({ tile, good, amount: good ? map.resourceAmount[tile]! : 0, until: tick + ctx.rules.survey.signTicks })
+  if (signs.length > 512) signs.splice(0, signs.length - 512)
   return true
 })
 

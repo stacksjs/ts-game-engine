@@ -15,9 +15,11 @@ interface RulesCache {
   siegeByKind: Map<string, NonNullable<BuildingRule['siege']>>
   professionTool: Map<string, string | null>
   walkable: Set<string>
+  walkableMask: Uint8Array
   water: Set<string>
   waterMask: Uint8Array
   blocking: Set<string>
+  blockingMask: Uint8Array
   hasShipyard: boolean
   ferryCapacity: number
 }
@@ -43,17 +45,19 @@ function rulesCache(rules: Observation['rules']): RulesCache {
     professionTool.set(p.id, p.tool ?? null)
   }
   const walkable = new Set<string>(), water = new Set<string>(), blocking = new Set<string>()
+  const walkableMask = new Uint8Array(rules.terrain.length)
   const waterMask = new Uint8Array(rules.terrain.length)
+  const blockingMask = new Uint8Array(rules.objects.length + 1)
   for (let i = 0; i < rules.terrain.length; i++) {
     const t = rules.terrain[i]!
-    if (t.walkable) walkable.add(t.id)
+    if (t.walkable) { walkable.add(t.id); walkableMask[i] = 1 }
     if (t.water) { water.add(t.id); waterMask[i] = 1 }
   }
   for (let i = 0; i < rules.objects.length; i++) {
     const obj = rules.objects[i]!
-    if (obj.blocks) blocking.add(obj.id)
+    if (obj.blocks) { blocking.add(obj.id); blockingMask[i + 1] = 1 }
   }
-  cached = { buildings, siegeByKind, professionTool, walkable, water, waterMask, blocking, hasShipyard, ferryCapacity }
+  cached = { buildings, siegeByKind, professionTool, walkable, walkableMask, water, waterMask, blocking, blockingMask, hasShipyard, ferryCapacity }
   RULES_CACHE.set(rules, cached)
   return cached
 }
@@ -395,7 +399,8 @@ function coastFrontier(o: Observation): Point | null {
   const sea = seaTiles(o)
   if (!sea.size) return null
   const { width, height } = o, ownerLayer = o.view.owner, player = o.player
-  const { blocking: blocked } = rulesCache(o.rules)
+  const { blocking: blocked, blockingMask } = rulesCache(o.rules)
+  const oc = o.objectCode
   const wMinus1 = width - 1, hMinus1 = height - 1
   const d0 = -width, d1 = 1, d2 = width + 1, d3 = width, d4 = -1, d5 = -width - 1
   // The home island, and the shore tiles on it.
@@ -426,8 +431,7 @@ function coastFrontier(o: Observation): Point | null {
   let bestX = -1, bestY = -1, least = Infinity
   for (const t of island) {
     if (ownerLayer[t] !== 0) continue
-    const obj = o.object(t)
-    if (obj !== null && blocked.has(obj)) continue
+    if (oc ? blockingMask[oc(t)] === 1 : (() => { const obj = o.object(t); return obj !== null && blocked.has(obj) })()) continue
     const px = t % width, py = (t - px) / width
     let bordersPlayer = false
     if (px > 0 && px < wMinus1 && py > 0 && py < hMinus1) {
@@ -692,9 +696,12 @@ function decideInvasion(o: Observation, profile: DifficultyProfile, ferries: Non
   const keep = homeKeep(o)
   if (!keep) return orders
   const rc = rulesCache(o.rules)
-  const { walkable, water, buildings: rules } = rc
+  const { walkable, walkableMask, water, buildings: rules } = rc
   const { width, height } = o
-  const land = (t: number): boolean => o.explored(t) && walkable.has(o.terrain(t) ?? '')
+  const expLayer = view.explored, tc = o.terrainCode
+  const land = tc
+    ? (t: number): boolean => { if (expLayer[t] !== 1) return false; const c = tc(t); return c >= 0 && walkableMask[c] === 1 }
+    : (t: number): boolean => expLayer[t] === 1 && walkable.has(o.terrain(t) ?? '')
   // The home island is the land a free soldier can walk, when that includes the player's own ground. With every
   // free soldier aboard it is read from the land instead: the known land joined to the ground around the castle.
   const nearKeep = area(o, keep, 6).filter(t => view.owner[t] === o.player)
@@ -723,7 +730,14 @@ function decideInvasion(o: Observation, profile: DifficultyProfile, ferries: Non
   const own = view.buildings.filter(b => b.owner === o.player)
   // A colony: ground of the player's own across the water, the people on it, and what they have built.
   const colony: number[] = []
-  for (let t = 0; t < o.width * o.height; t++) if (view.owner[t] === o.player && land(t) && !island.has(t)) colony.push(t)
+  const mapSize = width * height, ownerLayer = view.owner, ownerWords = wordsOf(ownerLayer)
+  for (let t = 0; t < mapSize; t++) {
+    if (ownerWords && (t & 3) === 0) {
+      while (t + 4 <= mapSize && ownerWords[t >> 2] === 0) t += 4
+      if (t >= mapSize) break
+    }
+    if (ownerLayer[t] === o.player && land(t) && !island.has(t)) colony.push(t)
+  }
   const colonySet = new Set(colony)
   const people = view.settlers.filter(s => s.owner === o.player && !s.inside && !embarked.has(s.id))
   const pioneers = people.filter(s => s.profession === 'pioneer')
