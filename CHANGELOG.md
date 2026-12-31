@@ -1,5 +1,24 @@
 # Changelog
 
+[Compare changes](https://github.com/stacksjs/ts-game-engine/compare/v0.1.0...v0.1.1)
+
+## ✨ Features
+
+- **rendering**: draw cast shadows, wind sway, smoke and embrasures ([ab2e641](https://github.com/stacksjs/ts-game-engine/commit/ab2e641)) _(by Chris)_
+- **audio**: layer biome ambience, building signatures and combat foley ([acb74d5](https://github.com/stacksjs/ts-game-engine/commit/acb74d5)) _(by Chris)_
+
+## ⚡ Performance Improvements
+
+- **simulation**: bound AI, territory and work scans ([2e616e6](https://github.com/stacksjs/ts-game-engine/commit/2e616e6)) _(by Chris)_
+
+## ♻️ Code Refactoring
+
+- **simulation**: drop an unused import ([2908b67](https://github.com/stacksjs/ts-game-engine/commit/2908b67)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 ## ✨ Features
 
 - export every engine domain from the root ([f6954a2](https://github.com/stacksjs/ts-game-engine/commit/f6954a2)) _(by Chris)_
