@@ -108,29 +108,3 @@ jobs:
 
       - name: Play the example match
         run: bun examples/headless.ts
-
-  publish-commit:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [lint, typecheck, test, package]
-    runs-on: ubuntu-latest
-    env:
-      PANTRY_TOKEN: ${{ secrets.PANTRY_TOKEN }}
-
-    steps:
-      - uses: actions/checkout@v7
-        if: env.PANTRY_TOKEN != ''
-        with:
-          fetch-depth: 0
-
-      - name: Setup Pantry
-        if: env.PANTRY_TOKEN != ''
-        uses: pantry-pm/pantry/packages/action@main
-        with:
-          install: 'false'
-
-      - name: Publish Commit
-        if: env.PANTRY_TOKEN != ''
-        run: |
-          bun install --frozen-lockfile
-          bun run build
-          pantry publish:commit '.'
