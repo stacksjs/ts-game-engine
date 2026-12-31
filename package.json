@@ -1,0 +1,135 @@
+{
+  "name": "@stacksjs/ts-game-engine",
+  "type": "module",
+  "version": "0.0.0",
+  "description": "A deterministic settlement strategy game engine in TypeScript: simulation, AI, rendering, audio, saves, replays and multiplayer views.",
+  "author": "Chris Breuer <chris@stacksjs.com>",
+  "license": "MIT",
+  "homepage": "https://github.com/stacksjs/ts-game-engine#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/stacksjs/ts-game-engine.git"
+  },
+  "bugs": {
+    "url": "https://github.com/stacksjs/ts-game-engine/issues"
+  },
+  "keywords": [
+    "game-engine",
+    "typescript",
+    "deterministic",
+    "simulation",
+    "strategy",
+    "rts",
+    "replay",
+    "lockstep",
+    "canvas",
+    "bun"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./analysis": {
+      "types": "./dist/analysis/index.d.ts",
+      "import": "./dist/analysis/index.js"
+    },
+    "./audio": {
+      "types": "./dist/audio/index.d.ts",
+      "import": "./dist/audio/index.js"
+    },
+    "./command": {
+      "types": "./dist/command/index.d.ts",
+      "import": "./dist/command/index.js"
+    },
+    "./editor": {
+      "types": "./dist/editor/index.d.ts",
+      "import": "./dist/editor/index.js"
+    },
+    "./generation": {
+      "types": "./dist/generation/index.d.ts",
+      "import": "./dist/generation/index.js"
+    },
+    "./input": {
+      "types": "./dist/input/index.d.ts",
+      "import": "./dist/input/index.js"
+    },
+    "./kingdom": {
+      "types": "./dist/kingdom/index.d.ts",
+      "import": "./dist/kingdom/index.js"
+    },
+    "./netcode": {
+      "types": "./dist/netcode/index.d.ts",
+      "import": "./dist/netcode/index.js"
+    },
+    "./persistence": {
+      "types": "./dist/persistence/index.d.ts",
+      "import": "./dist/persistence/index.js"
+    },
+    "./rendering": {
+      "types": "./dist/rendering/index.d.ts",
+      "import": "./dist/rendering/index.js"
+    },
+    "./simulation": {
+      "types": "./dist/simulation/index.d.ts",
+      "import": "./dist/simulation/index.js"
+    },
+    "./timing": {
+      "types": "./dist/timing/index.d.ts",
+      "import": "./dist/timing/index.js"
+    },
+    "./package.json": "./package.json",
+    "./*": {
+      "types": "./dist/*.d.ts",
+      "import": "./dist/*.js"
+    }
+  },
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "README.md",
+    "LICENSE.md",
+    "dist",
+    "third-party"
+  ],
+  "scripts": {
+    "build": "bun --bun build.ts",
+    "check:package": "bun scripts/check-package.ts && node scripts/check-package.ts",
+    "fresh": "bunx rimraf node_modules/ bun.lock && bun i",
+    "prepublishOnly": "bun --bun run build",
+    "prepare": "bunx bun-git-hooks",
+    "test": "bun test",
+    "typecheck": "bun --bun tsc --noEmit",
+    "lint": "bunx --bun pickier .",
+    "lint:fix": "bunx --bun pickier . --fix",
+    "format": "bunx --bun pickier . --format",
+    "format:fix": "bunx --bun pickier . --format --write",
+    "profiles:pack": "bun scripts/pack-profiles.ts",
+    "profiles:startup": "bun scripts/profile-startup.ts",
+    "changelog": "bunx @stacksjs/logsmith --verbose",
+    "changelog:generate": "bunx @stacksjs/logsmith --output CHANGELOG.md",
+    "release": "bunx --bun @stacksjs/bumpx prompt --recursive",
+    "release:patch": "bunx --bun @stacksjs/bumpx patch --recursive --commit --tag --push --yes",
+    "release:minor": "bunx --bun @stacksjs/bumpx minor --recursive --commit --tag --push --yes",
+    "release:major": "bunx --bun @stacksjs/bumpx major --recursive --commit --tag --push --yes",
+    "dev:docs": "bun --bun bunpress dev docs",
+    "build:docs": "bun --bun bunpress build docs",
+    "preview:docs": "bun --bun bunpress preview docs"
+  },
+  "devDependencies": {
+    "better-dx": "^0.2.47"
+  },
+  "git-hooks": {
+    "pre-commit": {
+      "staged-lint": {
+        "*.{js,ts,json,yaml,yml,md}": "bunx --bun pickier lint --fix"
+      },
+      "autoRestage": true
+    },
+    "commit-msg": "bunx gitlint --edit .git/COMMIT_EDITMSG"
+  }
+}
