@@ -564,6 +564,41 @@ export interface LivingWorldCounts {
  * - Emerald `+HP` healing pulses rising above active Healer's Huts treating a patient
  * - Subtle white wake chevrons behind sailing ships
  */
+interface LivingWorldCache {
+  session: Session
+  tick: number
+  player: number
+  soldierGroups: ReadonlyMap<number, number> | undefined
+  groupsSize: number
+  settlers: Session['state']['settlers'] extends Map<number, infer S> ? S[] : never
+  buildings: Session['state']['buildings'] extends Map<number, infer B> ? B[] : never
+}
+let livingWorldCache: LivingWorldCache | null = null
+
+const gullCellCache = new WeakMap<Session['state']['map'], Int32Array>()
+
+function getSeagullCells(session: Session): Int32Array {
+  const map = session.state.map
+  let cached = gullCellCache.get(map)
+  if (cached) return cached
+  const { width, height, terrain: terrArr, elevation: elevArr } = map
+  const terrains = session.context.terrain
+  const scratch: number[] = []
+  for (let y = 2; y <= height - 3; y += 5) {
+    const row = y * width
+    for (let x = 2; x <= width - 3; x += 5) {
+      const tile = row + x
+      const t = terrains[terrArr[tile]!]
+      if (!t?.water) continue
+      const hash = (((x * 374761393) ^ (y * 668265263)) >>> 0)
+      if (hash % 3 === 0) scratch.push(x, y, tile, elevArr[tile]!, hash | 0)
+    }
+  }
+  cached = Int32Array.from(scratch)
+  gullCellCache.set(map, cached)
+  return cached
+}
+
 export function drawLivingWorldEffects(
   ctx: CanvasRenderingContext2D,
   session: Session,
@@ -588,6 +623,36 @@ export function drawLivingWorldEffects(
   let swampBubbles = 0
   let oceanGlints = 0
 
+  const groupsSize = soldierGroups?.size ?? 0
+  if (
+    !livingWorldCache
+    || livingWorldCache.session !== session
+    || livingWorldCache.tick !== tick
+    || livingWorldCache.player !== player
+    || livingWorldCache.soldierGroups !== soldierGroups
+    || livingWorldCache.groupsSize !== groupsSize
+  ) {
+    const candSettlers: LivingWorldCache['settlers'] = []
+    for (const s of settlers.values()) {
+      if (s.inside || s.aboard !== undefined) continue
+      const maybeInteresting = (s.owner === player && (
+        (s.soldier && (s.soldier.rank >= 3 || s.soldier.cooldown > 0 || soldierGroups?.has(s.id)))
+        || (s.profession === 'geologist' && s.diagnostic === 'duty complete')
+      )) || !!(s.effects && s.effects.length > 0)
+      if (maybeInteresting) candSettlers.push(s)
+    }
+    const candBuildings: LivingWorldCache['buildings'] = []
+    for (const b of buildings.values()) {
+      if (b.phase !== 'active') continue
+      const isActiveHealer = b.owner === player && !b.suspended && b.type === 'healer' && b.cycle && b.cycle > 0
+      const bRule = b.health !== undefined ? session.context.buildingRecord[b.type] : undefined
+      const maxHp = bRule ? structuralHealth(bRule) : 0
+      const isDamaged = maxHp > 0 && b.health !== undefined && b.health < maxHp && (b.health / maxHp) < 0.75
+      if (isActiveHealer || isDamaged) candBuildings.push(b)
+    }
+    livingWorldCache = { session, tick, player, soldierGroups, groupsSize, settlers: candSettlers, buildings: candBuildings }
+  }
+
   ctx.save()
   let lastFont = ''
   const setFont = (font: string): void => {
@@ -603,8 +668,9 @@ export function drawLivingWorldEffects(
 
   // 1. Rank-3 Champion golden aura, Control-Group brass badges, Home-Turf Kampfkraft shield,
   //    Idle-Specialist status pips, and Overhead Spell Status Badges
-  for (const s of settlers.values()) {
-    if (s.inside || s.aboard !== undefined) continue
+  const candSettlers = livingWorldCache.settlers
+  for (let si = 0; si < candSettlers.length; si++) {
+    const s = candSettlers[si]!
     if (hasRowBounds && (s.y < yLo || s.y > yHi)) continue
     const isFightingHome = !!(!proj.reduceMotion && s.owner === player && s.soldier && s.soldier.cooldown > 0 && z >= 0.8 && map.owner[s.y * map.width + s.x] === player)
     const isDoneGeo = s.owner === player && s.profession === 'geologist' && s.diagnostic === 'duty complete' && z >= 0.72
@@ -731,8 +797,9 @@ export function drawLivingWorldEffects(
   }
 
   // 2. Active Healer's Hut +HP pulses AND Damaged Military Building Fire/Smoke
-  for (const b of buildings.values()) {
-    if (b.phase !== 'active') continue
+  const candBuildings = livingWorldCache.buildings
+  for (let bi = 0; bi < candBuildings.length; bi++) {
+    const b = candBuildings[bi]!
     if (hasRowBounds && (b.y < yLo || b.y > yHi)) continue
     const isActiveHealer = b.owner === player && !b.suspended && b.type === 'healer' && b.cycle && b.cycle > 0
     const bRule = b.health !== undefined ? session.context.buildingRecord[b.type] : undefined
@@ -1061,75 +1128,105 @@ export function drawAmbientWildlife(
     yEnd = Math.min(height - 3, proj.yMax + 6)
   }
   const colsFn = proj.columns
-  for (let y = yStart; y <= yEnd; y += 5) {
-    const row = y * width
-    let xStart = 2, xEnd = width - 3
-    if (colsFn) {
-      const [cMin, cMax] = colsFn(y)
-      const clampedX = Math.max(2, cMin - 6)
-      const remX = (clampedX - 2) % 5
-      xStart = remX === 0 ? clampedX : clampedX + (5 - remX)
-      xEnd = Math.min(width - 3, cMax + 6)
-    }
-    for (let x = xStart; x <= xEnd; x += 5) {
-      const tile = row + x
-      if (vis[tile] !== 1) continue
-      const hash = (((x * 374761393) ^ (y * 668265263)) >>> 0)
-      const terrain = terrains[terrArr[tile]!]
-      if (!terrain) continue
-
-      if (terrain.water) {
-        if (!proj.hasAtlasSprites && fishCode && resArr[tile] === fishCode && (resAmt[tile] ?? 0) > 0 && (hash & 1) === 0) {
-          // Leaping silver fish & expanding water ripple (fallback only when DAT 06:7 vfx:fish is absent)
-          const cycle = proj.reduceMotion ? 0.35 : ((tSec * 0.45 + (hash % 17) * 0.13) % 1)
-          const vx = x * 16 - y * 8, vy = y * 9 - elevArr[tile]! * 2
-          let px: number, py: number
-          if (hasDirectCam) { px = camX + vx * z; py = camY + vy * z }
-          else { scratchViewPt.x = vx; scratchViewPt.y = vy; const pt = proj.toScreen(scratchViewPt); px = pt.x; py = pt.y }
-          drawn++
-          if (offscreenXY(proj, px, py)) continue
-          if (hasEllipse) {
-            const bucket = Math.max(0, Math.min(15, ((1 - cycle) * 15) | 0))
-            wildlifeRippleBuckets[bucket]!.push(px, py, (3 + cycle * 9) * z, (1.4 + cycle * 4) * z)
-            anyRipples = true
-          }
-          if (cycle < 0.4) {
-            const leap = Math.sin((cycle / 0.4) * Math.PI) * 5 * z
-            wildlifeFishDots.push(px + cycle * 6 * z, py - leap)
-          }
+  if (proj.hasAtlasSprites) {
+    if (hasMoveTo) {
+      const cells = getSeagullCells(session)
+      if (cells.length === 0) return 0
+      for (let i = 0, len = cells.length; i < len; i += 5) {
+        const y = cells[i + 1]!
+        if (y < yStart) continue
+        if (y > yEnd) break
+        const x = cells[i]!
+        if (colsFn) {
+          const [cMin, cMax] = colsFn(y)
+          if (x < cMin - 6 || x > cMax + 6) continue
         }
-        else if (hash % 3 === 0 && hasMoveTo) {
-          // Circling white coastal seagull
-          const angle = proj.reduceMotion ? 0.4 : tSec * 0.55 + (hash % 31)
-          const gx = x + Math.cos(angle) * 2.2
-          const gy = y + Math.sin(angle) * 2.2
-          const vx = gx * 16 - gy * 8, vy = gy * 9 - elevArr[tile]! * 2
-          let px: number, py: number
-          if (hasDirectCam) { px = camX + vx * z; py = camY + vy * z }
-          else { scratchViewPt.x = vx; scratchViewPt.y = vy; const pt = proj.toScreen(scratchViewPt); px = pt.x; py = pt.y }
-          drawn++
-          if (offscreenXY(proj, px, py)) continue
-          const flap = proj.reduceMotion ? 0 : Math.sin(tSec * 7 + hash) * 2.2 * z
-          wildlifeGullCoords.push(px, py, flap)
-        }
-      }
-      else if (!proj.hasAtlasSprites && terrain.walkable && !objArr[tile] && hash % 7 === 0) {
-        // Woodland deer silhouette fallback only when original 1998 sprite atlas is absent
-        const nearTree = treeCode > 0 && (
-          objArr[Math.max(0, tile - 1)] === treeCode
-          || objArr[Math.min(objArr.length - 1, tile + 1)] === treeCode
-          || objArr[Math.max(0, tile - width)] === treeCode
-          || hash % 21 === 0
-        )
-        if (!nearTree) continue
-        const drift = proj.reduceMotion ? 0 : Math.sin(tSec * 0.4 + hash) * 0.7
-        const vx = (x + drift) * 16 - y * 8, vy = y * 9 - elevArr[tile]! * 2
+        const tile = cells[i + 2]!
+        if (vis[tile] !== 1) continue
+        const elev = cells[i + 3]!
+        const hash = cells[i + 4]! >>> 0
+        const angle = proj.reduceMotion ? 0.4 : tSec * 0.55 + (hash % 31)
+        const gx = x + Math.cos(angle) * 2.2
+        const gy = y + Math.sin(angle) * 2.2
+        const vx = gx * 16 - gy * 8, vy = gy * 9 - elev * 2
         let px: number, py: number
         if (hasDirectCam) { px = camX + vx * z; py = camY + vy * z }
         else { scratchViewPt.x = vx; scratchViewPt.y = vy; const pt = proj.toScreen(scratchViewPt); px = pt.x; py = pt.y }
         drawn++
         if (offscreenXY(proj, px, py)) continue
-        wildlifeDeerCoords.push(px, py)
+        const flap = proj.reduceMotion ? 0 : Math.sin(tSec * 7 + hash) * 2.2 * z
+        wildlifeGullCoords.push(px, py, flap)
+      }
+    }
+  }
+  else {
+    for (let y = yStart; y <= yEnd; y += 5) {
+      const row = y * width
+      let xStart = 2, xEnd = width - 3
+      if (colsFn) {
+        const [cMin, cMax] = colsFn(y)
+        const clampedX = Math.max(2, cMin - 6)
+        const remX = (clampedX - 2) % 5
+        xStart = remX === 0 ? clampedX : clampedX + (5 - remX)
+        xEnd = Math.min(width - 3, cMax + 6)
+      }
+      for (let x = xStart; x <= xEnd; x += 5) {
+        const tile = row + x
+        if (vis[tile] !== 1) continue
+        const hash = (((x * 374761393) ^ (y * 668265263)) >>> 0)
+        const terrain = terrains[terrArr[tile]!]
+        if (!terrain) continue
+
+        if (terrain.water) {
+          if (fishCode && resArr[tile] === fishCode && (resAmt[tile] ?? 0) > 0 && (hash & 1) === 0) {
+            const cycle = proj.reduceMotion ? 0.35 : ((tSec * 0.45 + (hash % 17) * 0.13) % 1)
+            const vx = x * 16 - y * 8, vy = y * 9 - elevArr[tile]! * 2
+            let px: number, py: number
+            if (hasDirectCam) { px = camX + vx * z; py = camY + vy * z }
+            else { scratchViewPt.x = vx; scratchViewPt.y = vy; const pt = proj.toScreen(scratchViewPt); px = pt.x; py = pt.y }
+            drawn++
+            if (offscreenXY(proj, px, py)) continue
+            if (hasEllipse) {
+              const bucket = Math.max(0, Math.min(15, ((1 - cycle) * 15) | 0))
+              wildlifeRippleBuckets[bucket]!.push(px, py, (3 + cycle * 9) * z, (1.4 + cycle * 4) * z)
+              anyRipples = true
+            }
+            if (cycle < 0.4) {
+              const leap = Math.sin((cycle / 0.4) * Math.PI) * 5 * z
+              wildlifeFishDots.push(px + cycle * 6 * z, py - leap)
+            }
+          }
+          else if (hash % 3 === 0 && hasMoveTo) {
+            const angle = proj.reduceMotion ? 0.4 : tSec * 0.55 + (hash % 31)
+            const gx = x + Math.cos(angle) * 2.2
+            const gy = y + Math.sin(angle) * 2.2
+            const vx = gx * 16 - gy * 8, vy = gy * 9 - elevArr[tile]! * 2
+            let px: number, py: number
+            if (hasDirectCam) { px = camX + vx * z; py = camY + vy * z }
+            else { scratchViewPt.x = vx; scratchViewPt.y = vy; const pt = proj.toScreen(scratchViewPt); px = pt.x; py = pt.y }
+            drawn++
+            if (offscreenXY(proj, px, py)) continue
+            const flap = proj.reduceMotion ? 0 : Math.sin(tSec * 7 + hash) * 2.2 * z
+            wildlifeGullCoords.push(px, py, flap)
+          }
+        }
+        else if (terrain.walkable && !objArr[tile] && hash % 7 === 0) {
+          const nearTree = treeCode > 0 && (
+            objArr[Math.max(0, tile - 1)] === treeCode
+            || objArr[Math.min(objArr.length - 1, tile + 1)] === treeCode
+            || objArr[Math.max(0, tile - width)] === treeCode
+            || hash % 21 === 0
+          )
+          if (!nearTree) continue
+          const drift = proj.reduceMotion ? 0 : Math.sin(tSec * 0.4 + hash) * 0.7
+          const vx = (x + drift) * 16 - y * 8, vy = y * 9 - elevArr[tile]! * 2
+          let px: number, py: number
+          if (hasDirectCam) { px = camX + vx * z; py = camY + vy * z }
+          else { scratchViewPt.x = vx; scratchViewPt.y = vy; const pt = proj.toScreen(scratchViewPt); px = pt.x; py = pt.y }
+          drawn++
+          if (offscreenXY(proj, px, py)) continue
+          wildlifeDeerCoords.push(px, py)
+        }
       }
     }
   }

@@ -4,7 +4,7 @@ import { createTerrainView, type TerrainLayer } from './terrain-view'
 import { colorTorsoPixelsInPlace, DEFAULT_PLAYER_SLOTS, playerCSS } from './player-colors'
 import type { Atlas, AtlasFrame, AtlasOverlay } from './assets'
 import { loadFactionOverlay, type LazyFactionId } from './assets'
-import { doorFlagAnchorFor, fortWindowSlotsFor, smokeAnchorFor } from './building-anchors'
+import { doorFlagAnchorFor, fortWindowSlotsFor, roofFlagAnchorFor, smokeAnchorFor } from './building-anchors'
 import type { Point, Session, RulesProfile } from '../simulation'
 import type { WatchItem } from '../netcode/watch-frame'
 import { pick, toView } from '../simulation/runtime'
@@ -29,6 +29,35 @@ export type GraphicsQuality = 'high' | 'balanced' | 'battery'
 export interface Camera { x: number, y: number, zoom: number }
 type PaintItem = WatchItem & { tile?: number, from?: Point, to?: Point, entity?: number, amount?: number, cargoCount?: number, productivity?: 'active' | 'waiting' | 'stalled', aura?: 'bless' | 'curse' | 'frozen', statusBadge?: 'growth' | 'fear' | 'morale' | 'shield' | 'motivate' | 'frozen' | 'no-arrows', diggers?: number, builders?: number, chopProgress?: number, workProgress?: number, profession?: string, deckUnits?: string[], deckCargo?: { good: string, count: number }[], shipBuild?: { kind: 'ferry' | 'cargo', progress: number }, roofBowmen?: { sprite: string, dir: number, progress?: number }[], windowInfantry?: { civ: string, variant: number }[], moving?: boolean, storedGoods?: { good: string, amount: number }[] }
 const TREE_CHANGE_SPECIES = [0, 0, 1, 2, 2, 3, 3] as const
+const TREE_SHADOW_KEYS = ['shadow:tree-0', 'shadow:tree-1', 'shadow:tree-2', 'shadow:tree-3', 'shadow:tree-4', 'shadow:tree-5', 'shadow:tree-6'] as const
+const TREE_SWAY_KEYS = ['tree-fall-0', 'tree-fall-1', 'tree-fall-2', 'tree-fall-3', 'tree-fall-4', 'tree-fall-5', 'tree-fall-6'] as const
+const TREE_CHANGE_KEYS = ['tree-change-0', 'tree-change-1', 'tree-change-2', 'tree-change-3'] as const
+const MILL_CIV_KEYS = ['vfx:mill-roman', 'vfx:mill-egyptian', 'vfx:mill-asian', 'vfx:mill-amazon'] as const
+const BRAZIER_CIV_KEYS = ['vfx:brazier-roman', 'vfx:brazier-egyptian', 'vfx:brazier-asian', 'vfx:brazier-amazon'] as const
+const GATE_CIV_KEYS = ['vfx:gate-roman', 'vfx:gate-egyptian', 'vfx:gate-asian', 'vfx:gate-amazon'] as const
+const CIV_PREFIX_BY_ID = ['', 'egyptian/', 'asian/', 'amazon/'] as const
+const shadowKeyCache = new Map<string, string>()
+const sailKeyCache = new Map<string, string>()
+const spriteCivCache = new Map<string, number>()
+
+function shadowKeyOf(sprite: string): string {
+  let k = shadowKeyCache.get(sprite)
+  if (k === undefined) { k = `shadow:${sprite}`; shadowKeyCache.set(sprite, k) }
+  return k
+}
+function sailKeyOf(sprite: string): string {
+  let k = sailKeyCache.get(sprite)
+  if (k === undefined) { k = `${sprite}:sail`; sailKeyCache.set(sprite, k) }
+  return k
+}
+function civIdOfSprite(sprite: string): number {
+  let id = spriteCivCache.get(sprite)
+  if (id === undefined) {
+    id = sprite.includes('amazon/') ? 3 : sprite.includes('egyptian/') ? 1 : sprite.includes('asian/') ? 2 : 0
+    spriteCivCache.set(sprite, id)
+  }
+  return id
+}
 export type { TerrainLayer } from './terrain-view'
 
 type RendererIntervention = NonNullable<NonNullable<RulesProfile['religion']>['interventions']>[number]
@@ -379,7 +408,14 @@ export function createRenderer(canvas: HTMLCanvasElement) {
     coastalWreckIndex = { map, rules, rowData }
     return coastalWreckIndex
   }
-  function drawCoastalWrecks(session: Session, player: number, yMin: number, yMax: number, columns: (y: number) => [number, number]): void {
+  let wreckVisKey = ''
+  let wreckVisSession: Session | null = null
+  let wreckVisBuf = new Int32Array(256)
+  let wreckVisCount = 0
+  let wreckFogBuf = new Int32Array(256)
+  let wreckFogCount = 0
+
+  function drawCoastalWrecks(session: Session, player: number, yMin: number, yMax: number, columns: (y: number) => [number, number], viewCacheKey: string): void {
     if (frameReduceMotion || quality === 'battery' || camera.zoom < 0.55) return
     const { map } = session.state
     if (map.scenery && map.scenery.length > 0) return
@@ -387,42 +423,71 @@ export function createRenderer(canvas: HTMLCanvasElement) {
     if (!group?.frames.length) return
     const viewer = session.state.players[player - 1]
     if (!viewer) return
-    const { rowData } = getCoastalWreckIndex(session)
-    const mapW = map.width, mapH = map.height, exp = viewer.explored, vis = viewer.visible
-    const mapElev = map.elevation, memElev = viewer.memory?.elevation
-    const bldAt = session.context.index.buildingAt
     const z = camera.zoom, camX = camera.x, camY = camera.y
-    const rowStart = Math.max(2, yMin), rowEnd = Math.min(mapH - 3, yMax)
     const frames = group.frames, img = group.image, frameLen = Math.min(5, frames.length)
-    for (let y = rowStart; y <= rowEnd; y++) {
-      const entries = rowData[y]
-      if (!entries) continue
-      const [xMin, xMax] = columns(y)
-      const colStart = Math.max(2, xMin), colEnd = Math.min(mapW - 3, xMax)
-      const count = (entries.length / 3) | 0
-      let lo = 0, hi = count
-      while (lo < hi) {
-        const mid = (lo + hi) >>> 1
-        if (entries[mid * 3]! < colStart) lo = mid + 1
-        else hi = mid
+    if (wreckVisSession !== session || wreckVisKey !== viewCacheKey) {
+      wreckVisSession = session
+      wreckVisKey = viewCacheKey
+      wreckVisCount = 0
+      wreckFogCount = 0
+      const { rowData } = getCoastalWreckIndex(session)
+      const mapW = map.width, mapH = map.height, exp = viewer.explored, vis = viewer.visible
+      const mapElev = map.elevation, memElev = viewer.memory?.elevation
+      const bldAt = session.context.index.buildingAt
+      const rowStart = Math.max(2, yMin), rowEnd = Math.min(mapH - 3, yMax)
+      for (let y = rowStart; y <= rowEnd; y++) {
+        const entries = rowData[y]
+        if (!entries) continue
+        const [xMin, xMax] = columns(y)
+        const colStart = Math.max(2, xMin), colEnd = Math.min(mapW - 3, xMax)
+        const count = (entries.length / 3) | 0
+        let lo = 0, hi = count
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1
+          if (entries[mid * 3]! < colStart) lo = mid + 1
+          else hi = mid
+        }
+        const rowBaseY = y * 9, rowBaseX = -y * 8
+        for (let i = lo * 3, len = entries.length; i < len; i += 3) {
+          const x = entries[i]!
+          if (x > colEnd) break
+          const t = entries[i + 1]!
+          if (exp[t] !== 1 || bldAt[t] !== 0) continue
+          const isVis = vis[t] === 1
+          const el = memElev && !isVis ? memElev[t]! : mapElev[t]!
+          const vx = x * 16 + rowBaseX, vy = rowBaseY - el * 2, fi = entries[i + 2]! % frameLen
+          if (isVis) {
+            if (wreckVisCount + 3 > wreckVisBuf.length) { const n = new Int32Array(wreckVisBuf.length * 2); n.set(wreckVisBuf); wreckVisBuf = n }
+            wreckVisBuf[wreckVisCount] = vx; wreckVisBuf[wreckVisCount + 1] = vy; wreckVisBuf[wreckVisCount + 2] = fi
+            wreckVisCount += 3
+          }
+          else {
+            if (wreckFogCount + 3 > wreckFogBuf.length) { const n = new Int32Array(wreckFogBuf.length * 2); n.set(wreckFogBuf); wreckFogBuf = n }
+            wreckFogBuf[wreckFogCount] = vx; wreckFogBuf[wreckFogCount + 1] = vy; wreckFogBuf[wreckFogCount + 2] = fi
+            wreckFogCount += 3
+          }
+        }
       }
-      const rowBaseY = y * 9, rowBaseX = -y * 8
-      for (let i = lo * 3, len = entries.length; i < len; i += 3) {
-        const x = entries[i]!
-        if (x > colEnd) break
-        const t = entries[i + 1]!
-        if (exp[t] !== 1 || bldAt[t] !== 0) continue
-        const f = frames[entries[i + 2]! % frameLen]!
+    }
+    for (let i = 0; i < wreckVisCount; i += 3) {
+      const f = frames[wreckVisBuf[i + 2]!]!
+      if (!f.width) continue
+      const dx = camX + (wreckVisBuf[i]! + f.offsetX) * z
+      const dy = camY + (wreckVisBuf[i + 1]! + f.offsetY) * z
+      if (dx > width + 2 || dy > height + 2 || dx + f.width * z < -2 || dy + f.height * z < -2) continue
+      ctx!.drawImage(img, f.x, f.y, f.width, f.height, dx, dy, f.width * z, f.height * z)
+    }
+    if (wreckFogCount > 0) {
+      ctx!.globalAlpha = 0.55
+      for (let i = 0; i < wreckFogCount; i += 3) {
+        const f = frames[wreckFogBuf[i + 2]!]!
         if (!f.width) continue
-        const isVis = vis[t] === 1
-        const el = memElev && !isVis ? memElev[t]! : mapElev[t]!
-        const dx = camX + (x * 16 + rowBaseX + f.offsetX) * z
-        const dy = camY + (rowBaseY - el * 2 + f.offsetY) * z
+        const dx = camX + (wreckFogBuf[i]! + f.offsetX) * z
+        const dy = camY + (wreckFogBuf[i + 1]! + f.offsetY) * z
         if (dx > width + 2 || dy > height + 2 || dx + f.width * z < -2 || dy + f.height * z < -2) continue
-        if (!isVis) ctx!.globalAlpha = 0.55
         ctx!.drawImage(img, f.x, f.y, f.width, f.height, dx, dy, f.width * z, f.height * z)
-        if (!isVis) ctx!.globalAlpha = 1
       }
+      ctx!.globalAlpha = 1
     }
   }
   function getAmbientFloraIndex(session: Session): AmbientFloraIndex {
@@ -462,7 +527,14 @@ export function createRenderer(canvas: HTMLCanvasElement) {
     return ambientFloraIndex
   }
 
-  function drawAmbientFlora(session: Session, player: number, yMin: number, yMax: number, columns: (y: number) => [number, number]): void {
+  let floraVisKey = ''
+  let floraVisSession: Session | null = null
+  let floraVisBuf = new Int32Array(512)
+  let floraVisCount = 0
+  let floraFogBuf = new Int32Array(512)
+  let floraFogCount = 0
+
+  function drawAmbientFlora(session: Session, player: number, yMin: number, yMax: number, columns: (y: number) => [number, number], viewCacheKey: string): void {
     if (frameReduceMotion || quality === 'battery' || camera.zoom < 0.72 || !atlas?.frames.has('terrain-grass')) return
     const { map } = session.state
     if (map.scenery && map.scenery.length > 0) return
@@ -473,47 +545,72 @@ export function createRenderer(canvas: HTMLCanvasElement) {
     const rockGroup = lookupDirect('vfx:rock-deco')
     const viewer = session.state.players[player - 1]
     if (!viewer) return
-    const { rowData } = getAmbientFloraIndex(session)
-    const mapW = map.width, mapH = map.height, exp = viewer.explored, vis = viewer.visible
-    const mapObj = map.object, mapElev = map.elevation, memElev = viewer.memory?.elevation
-    const bldAt = session.context.index.buildingAt, trails = session.state.trails
     const z = camera.zoom, camX = camera.x, camY = camera.y
-    const rowStart = Math.max(1, yMin), rowEnd = Math.min(mapH - 2, yMax)
-    for (let y = rowStart; y <= rowEnd; y++) {
-      const entries = rowData[y]
-      if (!entries) continue
-      const [xMin, xMax] = columns(y)
-      const colStart = Math.max(1, xMin), colEnd = Math.min(mapW - 2, xMax)
-      const count = (entries.length / 3) | 0
-      let lo = 0, hi = count
-      while (lo < hi) {
-        const mid = (lo + hi) >>> 1
-        if (entries[mid * 3]! < colStart) lo = mid + 1
-        else hi = mid
+    if (floraVisSession !== session || floraVisKey !== viewCacheKey) {
+      floraVisSession = session
+      floraVisKey = viewCacheKey
+      floraVisCount = 0
+      floraFogCount = 0
+      const { rowData } = getAmbientFloraIndex(session)
+      const mapW = map.width, mapH = map.height, exp = viewer.explored, vis = viewer.visible
+      const mapObj = map.object, mapElev = map.elevation, memElev = viewer.memory?.elevation
+      const bldAt = session.context.index.buildingAt, trails = session.state.trails
+      const rowStart = Math.max(1, yMin), rowEnd = Math.min(mapH - 2, yMax)
+      for (let y = rowStart; y <= rowEnd; y++) {
+        const entries = rowData[y]
+        if (!entries) continue
+        const [xMin, xMax] = columns(y)
+        const colStart = Math.max(1, xMin), colEnd = Math.min(mapW - 2, xMax)
+        const count = (entries.length / 3) | 0
+        let lo = 0, hi = count
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1
+          if (entries[mid * 3]! < colStart) lo = mid + 1
+          else hi = mid
+        }
+        const rowBaseY = y * 9, rowBaseX = -y * 8
+        for (let i = lo * 3, len = entries.length; i < len; i += 3) {
+          const x = entries[i]!
+          if (x > colEnd) break
+          const t = entries[i + 1]!
+          if (exp[t] !== 1 || mapObj[t] !== 0 || bldAt[t] !== 0) continue
+          if (trails && (trails[t] ?? 0) > 18) continue
+          const isVis = vis[t] === 1
+          const el = memElev && !isVis ? memElev[t]! : mapElev[t]!
+          const vx = x * 16 + rowBaseX, vy = rowBaseY - el * 2, packed = entries[i + 2]!
+          if (isVis) {
+            if (floraVisCount + 3 > floraVisBuf.length) { const n = new Int32Array(floraVisBuf.length * 2); n.set(floraVisBuf); floraVisBuf = n }
+            floraVisBuf[floraVisCount] = vx; floraVisBuf[floraVisCount + 1] = vy; floraVisBuf[floraVisCount + 2] = packed
+            floraVisCount += 3
+          }
+          else {
+            if (floraFogCount + 3 > floraFogBuf.length) { const n = new Int32Array(floraFogBuf.length * 2); n.set(floraFogBuf); floraFogBuf = n }
+            floraFogBuf[floraFogCount] = vx; floraFogBuf[floraFogCount + 1] = vy; floraFogBuf[floraFogCount + 2] = packed
+            floraFogCount += 3
+          }
+        }
       }
-      const rowBaseY = y * 9, rowBaseX = -y * 8
-      for (let i = lo * 3, len = entries.length; i < len; i += 3) {
-        const x = entries[i]!
-        if (x > colEnd) break
-        const t = entries[i + 1]!
-        if (exp[t] !== 1 || mapObj[t] !== 0 || bldAt[t] !== 0) continue
-        if (trails && (trails[t] ?? 0) > 18) continue
-        const packed = entries[i + 2]!
+    }
+    const drawFloraBuf = (buf: Int32Array, count: number): void => {
+      for (let i = 0; i < count; i += 3) {
+        const packed = buf[i + 2]!
         const kc = packed >>> 8
         const rawFrame = packed & 0xFF
         const grp = kc === 4 ? rockGroup : kc === 3 ? swampGroup : kc === 2 ? desertGroup : plantGroup
         if (!grp?.frames.length) continue
         const f = grp.frames[(kc === 4 && rawFrame >= 40 ? rawFrame - 40 : rawFrame) % grp.frames.length]!
         if (!f.width) continue
-        const isVis = vis[t] === 1
-        const el = memElev && !isVis ? memElev[t]! : mapElev[t]!
-        const dx = camX + (x * 16 + rowBaseX + f.offsetX) * z
-        const dy = camY + (rowBaseY - el * 2 + f.offsetY) * z
+        const dx = camX + (buf[i]! + f.offsetX) * z
+        const dy = camY + (buf[i + 1]! + f.offsetY) * z
         if (dx > width + 1 || dy > height + 1 || dx + f.width * z < -1 || dy + f.height * z < -1) continue
-        if (!isVis) ctx!.globalAlpha = 0.55
         ctx!.drawImage(grp.image, f.x, f.y, f.width, f.height, dx, dy, f.width * z, f.height * z)
-        if (!isVis) ctx!.globalAlpha = 1
       }
+    }
+    if (floraVisCount > 0) drawFloraBuf(floraVisBuf, floraVisCount)
+    if (floraFogCount > 0) {
+      ctx!.globalAlpha = 0.55
+      drawFloraBuf(floraFogBuf, floraFogCount)
+      ctx!.globalAlpha = 1
     }
   }
 
@@ -671,7 +768,13 @@ export function createRenderer(canvas: HTMLCanvasElement) {
       activeFootTiles.length = write
     }
   }
-  function drawLivingTerrain(session: Session, player: number, yMin: number, yMax: number, columns: (y: number) => [number, number]): void {
+  let waterVisKey = ''
+  let waterVisSession: Session | null = null
+  // Flat 6-int stride: [worldX, worldY, t, wfAndVis, hash, xPlusY]
+  let waterVisBuf = new Int32Array(2048)
+  let waterVisCount = 0
+
+  function drawLivingTerrain(session: Session, player: number, yMin: number, yMax: number, columns: (y: number) => [number, number], viewCacheKey: string): void {
     const { map } = session.state, viewer = session.state.players[player - 1]
     if (!viewer) return
     const { width: mapW, height: mapH, elevation: mapElev, resource: mapResource, resourceAmount: mapResourceAmount } = map
@@ -745,7 +848,6 @@ export function createRenderer(canvas: HTMLCanvasElement) {
 
     // 2. Animated water shimmer, coastal surf, and fish ripples (batched per alpha bucket; disabled under reduced motion or far zoom).
     if (frameReduceMotion || z < 0.65) return
-    const { rowData } = getWaterFeatureIndex(session)
     const fishGoodId = fishGoodIdOf(session.rules)
     const timeSec = frameTime * 0.001
     foamLens.fill(0)
@@ -756,87 +858,113 @@ export function createRenderer(canvas: HTMLCanvasElement) {
     const waterfallGroup = z >= 0.65 ? lookupDirect('vfx:waterfall') : null
     let waveDrawCount = 0
     let waterfallDrawCount = 0
-    for (let y = rowStart; y <= rowEnd; y++) {
-      const entries = rowData[y]
-      if (!entries) continue
-      const [xMin, xMax] = columns(y)
-      const colStart = Math.max(1, xMin), colEnd = Math.min(mapW - 2, xMax)
-      const count = entries.length >>> 2
-      // Binary search for first entry with x >= colStart.
-      let lo = 0, hi = count
-      while (lo < hi) {
-        const mid = (lo + hi) >>> 1
-        if (entries[mid << 2]! < colStart) lo = mid + 1
-        else hi = mid
+    if (waterVisSession !== session || waterVisKey !== viewCacheKey) {
+      waterVisSession = session
+      waterVisKey = viewCacheKey
+      waterVisCount = 0
+      const { rowData } = getWaterFeatureIndex(session)
+      for (let y = rowStart; y <= rowEnd; y++) {
+        const entries = rowData[y]
+        if (!entries) continue
+        const [xMin, xMax] = columns(y)
+        const colStart = Math.max(1, xMin), colEnd = Math.min(mapW - 2, xMax)
+        const count = entries.length >>> 2
+        let lo = 0, hi = count
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1
+          if (entries[mid << 2]! < colStart) lo = mid + 1
+          else hi = mid
+        }
+        const rowBaseY = y * 9
+        const rowBaseX = -y * 8
+        for (let i = lo << 2, len = entries.length; i < len; i += 4) {
+          const x = entries[i]!
+          if (x > colEnd) break
+          const t = entries[i + 1]!
+          if (exp[t] !== 1) continue
+          const wf = entries[i + 2]!
+          const hash = entries[i + 3]!
+          const isVis = vis[t] === 1
+          const el = memElev && !isVis ? memElev[t]! : mapElev[t]!
+          const wx = x * 16 + rowBaseX, wy = rowBaseY - el * 2
+          if (waterVisCount + 6 > waterVisBuf.length) {
+            const grown = new Int32Array(waterVisBuf.length * 2)
+            grown.set(waterVisBuf)
+            waterVisBuf = grown
+          }
+          waterVisBuf[waterVisCount] = wx
+          waterVisBuf[waterVisCount + 1] = wy
+          waterVisBuf[waterVisCount + 2] = t
+          waterVisBuf[waterVisCount + 3] = wf | (isVis ? 16 : 0)
+          waterVisBuf[waterVisCount + 4] = hash
+          waterVisBuf[waterVisCount + 5] = x + y
+          waterVisCount += 6
+        }
       }
-      const rowBaseY = y * 9
-      const rowBaseX = -y * 8
-      for (let i = lo << 2, len = entries.length; i < len; i += 4) {
-        const x = entries[i]!
-        if (x > colEnd) break
-        const t = entries[i + 1]!
-        if (exp[t] !== 1) continue
-        const wf = entries[i + 2]!
-        const hash = entries[i + 3]!
-        const isVis = vis[t] === 1
-        const el = memElev && !isVis ? memElev[t]! : mapElev[t]!
-        const px = camX + (x * 16 + rowBaseX) * z, py = camY + (rowBaseY - el * 2) * z
-        if (px < -12 || px > width + 12 || py < -12 || py > height + 12) continue
-        // Shoreline surf waves (authentic 1998 DAT 01:26) and subtle coastal foam where water borders dry land.
-        if ((wf & 1) !== 0) {
-          if (waveGroup && isVis && (hash & 7) === 0 && waveDrawCount < 96) {
-            const wLen = waveGroup.frames.length
-            const wIdx = Math.floor(timeSec * 5.6 + (x + y) * 0.65) % wLen
-            waveDrawBuf[waveDrawCount * 3] = px
-            waveDrawBuf[waveDrawCount * 3 + 1] = py
-            waveDrawBuf[waveDrawCount * 3 + 2] = wIdx
-            waveDrawCount++
-          }
-          else {
-            const wave = Math.sin(timeSec * 2.1 + (hash & 63) * 0.25)
-            const alpha = (0.14 + 0.1 * wave) * (isVis ? 1 : 0.45)
-            const bucket = Math.max(0, Math.min(7, (((alpha - 0.04) / 0.21) * 7) | 0))
-            pushFoam(bucket, px, py, wave)
-            anyFoam = true
+    }
+    const wBuf = waterVisBuf
+    for (let i = 0; i < waterVisCount; i += 6) {
+      const px = camX + wBuf[i]! * z, py = camY + wBuf[i + 1]! * z
+      if (px < -12 || px > width + 12 || py < -12 || py > height + 12) continue
+      const t = wBuf[i + 2]!
+      const wfVis = wBuf[i + 3]!
+      const wf = wfVis & 15
+      const isVis = (wfVis & 16) !== 0
+      const hash = wBuf[i + 4]!
+      // Shoreline surf waves (authentic 1998 DAT 01:26) and subtle coastal foam where water borders dry land.
+      if ((wf & 1) !== 0) {
+        if (waveGroup && isVis && (hash & 7) === 0 && waveDrawCount < 96) {
+          const wLen = waveGroup.frames.length
+          const wIdx = Math.floor(timeSec * 5.6 + wBuf[i + 5]! * 0.65) % wLen
+          waveDrawBuf[waveDrawCount * 3] = px
+          waveDrawBuf[waveDrawCount * 3 + 1] = py
+          waveDrawBuf[waveDrawCount * 3 + 2] = wIdx
+          waveDrawCount++
+        }
+        else {
+          const wave = Math.sin(timeSec * 2.1 + (hash & 63) * 0.25)
+          const alpha = (0.14 + 0.1 * wave) * (isVis ? 1 : 0.45)
+          const bucket = Math.max(0, Math.min(7, (((alpha - 0.04) / 0.21) * 7) | 0))
+          pushFoam(bucket, px, py, wave)
+          anyFoam = true
+        }
+      }
+      else if ((wf & 2) !== 0) {
+        const glint = 0.5 + 0.5 * Math.sin(timeSec * 2.6 + (hash & 255) * 0.17)
+        if (glint > 0.62) {
+          const alpha = (glint - 0.62) * 0.72 * (isVis ? 1 : 0.4)
+          const bucket = Math.max(0, Math.min(7, (((alpha - 0.03) / 0.25) * 7) | 0))
+          pushGlint(bucket, px, py)
+          anyGlint = true
+        }
+      }
+      // Original 1998 animated coastal cliff waterfall cascades (DAT 01:113, 12f).
+      if ((wf & 8) !== 0 && waterfallGroup && waterfallGroup.frames.length > 0 && isVis && waterfallDrawCount < 24) {
+        const wfIdx = Math.floor(timeSec * 8 + (hash & 63)) % waterfallGroup.frames.length
+        const wfFrame = waterfallGroup.frames[wfIdx]!
+        if (wfFrame.width) {
+          ctx!.drawImage(waterfallGroup.image, wfFrame.x, wfFrame.y, wfFrame.width, wfFrame.height, px + wfFrame.offsetX * z, py + (wfFrame.offsetY - 6) * z, wfFrame.width * z, wfFrame.height * z)
+          waterfallDrawCount++
+        }
+      }
+      // Original 1998 jumping fish (DAT 06:7) and ripples over active fish deposits in sight.
+      if ((wf & 4) !== 0 && isVis && mapResource[t] === fishGoodId && mapResourceAmount[t]! > 0) {
+        const phase = ((timeSec * 0.45 + (hash & 31) * 0.19) % 1 + 1) % 1
+        if (fishGroup && fishGroup.frames.length > 0 && phase < 0.65) {
+          const fIdx = Math.min(fishGroup.frames.length - 1, Math.floor((phase / 0.65) * fishGroup.frames.length))
+          const ff = fishGroup.frames[fIdx]!
+          if (ff.width) {
+            ctx!.drawImage(fishGroup.image, ff.x, ff.y, ff.width, ff.height, px + ff.offsetX * z, py + ff.offsetY * z, ff.width * z, ff.height * z)
           }
         }
-        else if ((wf & 2) !== 0) {
-          const glint = 0.5 + 0.5 * Math.sin(timeSec * 2.6 + (hash & 255) * 0.17)
-          if (glint > 0.62) {
-            const alpha = (glint - 0.62) * 0.72 * (isVis ? 1 : 0.4)
-            const bucket = Math.max(0, Math.min(7, (((alpha - 0.03) / 0.25) * 7) | 0))
-            pushGlint(bucket, px, py)
-            anyGlint = true
-          }
-        }
-        // Original 1998 animated coastal cliff waterfall cascades (DAT 01:113, 12f).
-        if ((wf & 8) !== 0 && waterfallGroup && waterfallGroup.frames.length > 0 && isVis && waterfallDrawCount < 24) {
-          const wfIdx = Math.floor(timeSec * 8 + (hash & 63)) % waterfallGroup.frames.length
-          const wfFrame = waterfallGroup.frames[wfIdx]!
-          if (wfFrame.width) {
-            ctx!.drawImage(waterfallGroup.image, wfFrame.x, wfFrame.y, wfFrame.width, wfFrame.height, px + wfFrame.offsetX * z, py + (wfFrame.offsetY - 6) * z, wfFrame.width * z, wfFrame.height * z)
-            waterfallDrawCount++
-          }
-        }
-        // Original 1998 jumping fish (DAT 06:7) and ripples over active fish deposits in sight.
-        if ((wf & 4) !== 0 && isVis && mapResource[t] === fishGoodId && mapResourceAmount[t]! > 0) {
-          const phase = ((timeSec * 0.45 + (hash & 31) * 0.19) % 1 + 1) % 1
-          if (fishGroup && fishGroup.frames.length > 0 && phase < 0.65) {
-            const fIdx = Math.min(fishGroup.frames.length - 1, Math.floor((phase / 0.65) * fishGroup.frames.length))
-            const ff = fishGroup.frames[fIdx]!
-            if (ff.width) {
-              ctx!.drawImage(fishGroup.image, ff.x, ff.y, ff.width, ff.height, px + ff.offsetX * z, py + ff.offsetY * z, ff.width * z, ff.height * z)
-            }
-          }
-          else if (phase < 0.45) {
-            const p = phase / 0.45
-            const bucket = Math.max(0, Math.min(7, ((1 - p) * 7) | 0))
-            ctx!.strokeStyle = RIPPLE_STROKES[bucket]!
-            ctx!.lineWidth = Math.max(0.9, 1.0 * z)
-            ctx!.beginPath()
-            ctx!.ellipse(px, py, (2 + p * 6) * z, (1 + p * 3) * z, 0, 0, Math.PI * 2)
-            ctx!.stroke()
-          }
+        else if (phase < 0.45) {
+          const p = phase / 0.45
+          const bucket = Math.max(0, Math.min(7, ((1 - p) * 7) | 0))
+          ctx!.strokeStyle = RIPPLE_STROKES[bucket]!
+          ctx!.lineWidth = Math.max(0.9, 1.0 * z)
+          ctx!.beginPath()
+          ctx!.ellipse(px, py, (2 + p * 6) * z, (1 + p * 3) * z, 0, 0, Math.PI * 2)
+          ctx!.stroke()
         }
       }
     }
@@ -1839,17 +1967,17 @@ export function createRenderer(canvas: HTMLCanvasElement) {
     scratchMaskHit.image = resolved.image
     return scratchMaskHit
   }
+  const settlerKeyCache = new Map<string, string>()
+  const choppingTrees = new Map<number, { speciesIdx: number, viewX: number, viewY: number, lastTick: number }>()
+  const felledTreeStumps = new Map<number, { speciesIdx: number, viewX: number, viewY: number, felledTick: number }>()
+  let lastStumpSweepTick = -1
+
   function resolveSettlerSpriteKey(item: PaintItem): string {
-    const civPrefix = item.sprite.startsWith('amazon/')
-      ? 'amazon/'
-      : item.sprite.startsWith('egyptian/')
-        ? 'egyptian/'
-        : item.sprite.startsWith('asian/')
-          ? 'asian/'
-          : ''
+    const civId = civIdOfSprite(item.sprite)
+    const civPrefix = CIV_PREFIX_BY_ID[civId]!
     const isIdleCarrier = !item.profession && (
-      item.sprite === 'worker' || item.sprite === `${civPrefix}worker`
-      || item.sprite === 'carrier' || item.sprite === `${civPrefix}carrier`
+      item.sprite === 'worker' || item.sprite === 'carrier'
+      || (civId !== 0 && (item.sprite.endsWith('/worker') || item.sprite.endsWith('/carrier')))
     )
     if (atlas && !frameReduceMotion && item.action === 'idle' && item.entity !== undefined && isIdleCarrier) {
       const cycle = Math.floor(frameTime * 0.00018 + item.entity * 0.43)
@@ -1859,32 +1987,43 @@ export function createRenderer(canvas: HTMLCanvasElement) {
         if (lookupDirect(idleKey)) return idleKey
       }
     }
-    if (atlas && item.sprite.endsWith('priest') && (item.action === 'working' || item.workProgress !== undefined)) {
+    const isWorking = item.workProgress !== undefined || item.action === 'working'
+    const cacheKey = `${item.sprite}\0${item.profession ?? ''}\0${isWorking ? '1' : '0'}`
+    const cached = settlerKeyCache.get(cacheKey)
+    if (cached !== undefined) return cached
+    let resolved: string | undefined
+    if (atlas && item.sprite.endsWith('priest') && isWorking) {
       const castKey = `${civPrefix}specialist:priest:cast`
-      if (lookupDirect(castKey)) return castKey
-      if (civPrefix && lookupDirect('specialist:priest:cast')) return 'specialist:priest:cast'
+      if (lookupDirect(castKey)) resolved = castKey
+      else if (civPrefix && lookupDirect('specialist:priest:cast')) resolved = 'specialist:priest:cast'
     }
-    if (item.profession && (item.sprite === 'worker' || item.sprite.endsWith('/worker'))) {
+    if (!resolved && item.profession && (item.sprite === 'worker' || item.sprite.endsWith('/worker'))) {
       const spec = SPECIALIST_OVERLAY_NAME[item.profession]
       if (spec && atlas) {
-        if (item.workProgress !== undefined || item.action === 'working') {
+        if (isWorking) {
           if (civPrefix) {
             const civWork = `${civPrefix}specialist:${spec}:work`
-            if (lookupDirect(civWork)) return civWork
+            if (lookupDirect(civWork)) resolved = civWork
           }
-          const workKey = `specialist:${spec}:work`
-          if (lookupDirect(workKey)) return workKey
+          if (!resolved) {
+            const workKey = `specialist:${spec}:work`
+            if (lookupDirect(workKey)) resolved = workKey
+          }
         }
-        if (civPrefix) {
+        if (!resolved && civPrefix) {
           const civWalk = `${civPrefix}specialist:${spec}`
-          if (lookupDirect(civWalk)) return civWalk
+          if (lookupDirect(civWalk)) resolved = civWalk
         }
-        const walkKey = `specialist:${spec}`
-        if (lookupDirect(walkKey)) return walkKey
-        if (spec === 'winegrower' && lookupDirect('specialist:farmer')) return 'specialist:farmer'
+        if (!resolved) {
+          const walkKey = `specialist:${spec}`
+          if (lookupDirect(walkKey)) resolved = walkKey
+          else if (spec === 'winegrower' && lookupDirect('specialist:farmer')) resolved = 'specialist:farmer'
+        }
       }
     }
-    return effectiveSettlerSpriteKey(item.sprite, item.profession)
+    if (!resolved) resolved = effectiveSettlerSpriteKey(item.sprite, item.profession)
+    if (atlas) settlerKeyCache.set(cacheKey, resolved)
+    return resolved
   }
 
   function playerSprite(item: PaintItem, index: number, resolvedKey?: string): void {
@@ -1998,7 +2137,7 @@ export function createRenderer(canvas: HTMLCanvasElement) {
           if (!ov || !atlas) return
           if (!atlas.overlays) atlas.overlays = atlas.overlay ? [atlas.overlay] : []
           if (!atlas.overlays.includes(ov)) atlas.overlays.push(ov)
-          clearTinted(); overlayIcons.clear(); frameIndexCache.clear(); groupCache.clear(); directGroupCache.clear()
+          clearTinted(); overlayIcons.clear(); frameIndexCache.clear(); groupCache.clear(); directGroupCache.clear(); settlerKeyCache.clear()
         })
       }
     }
@@ -2084,6 +2223,12 @@ export function createRenderer(canvas: HTMLCanvasElement) {
       waterFeatureIndex = null
       ambientFloraIndex = null
       coastalWreckIndex = null
+      waterVisSession = null
+      wreckVisSession = null
+      floraVisSession = null
+      choppingTrees.clear()
+      felledTreeStumps.clear()
+      lastStumpSweepTick = -1
     }
     marked = options.marked ?? null
     const dtVfx = lastVfxTime !== null ? Math.min(0.08, Math.max(0, (options.time - lastVfxTime) / 1000)) : 0
@@ -2247,9 +2392,45 @@ export function createRenderer(canvas: HTMLCanvasElement) {
       }
     }
     updateFootTraffic(session, options.player)
-    drawLivingTerrain(session, options.player, yMin, yMax, columns)
-    drawCoastalWrecks(session, options.player, yMin, yMax, columns)
-    drawAmbientFlora(session, options.player, yMin, yMax, columns)
+    const viewFeatureCacheKey = `${staticBase}:${yMin}:${yMax}:${x0TopSaved}:${x1TopSaved}:${x0Bot}:${x1Bot}`
+    drawLivingTerrain(session, options.player, yMin, yMax, columns, viewFeatureCacheKey)
+    drawCoastalWrecks(session, options.player, yMin, yMax, columns, viewFeatureCacheKey)
+    drawAmbientFlora(session, options.player, yMin, yMax, columns, viewFeatureCacheKey)
+    // Authentic 1998 felled-tree cut logs (frames 4..6) and decaying stumps (frames 7..10) from DAT 01:3,6,9,18.
+    if (state.tick !== lastStumpSweepTick) {
+      lastStumpSweepTick = state.tick
+      const mapObj = map.object, bldAt = session.context.index.buildingAt
+      for (const [tile, rec] of choppingTrees) {
+        if (mapObj[tile] === 0 && bldAt[tile] === 0) {
+          felledTreeStumps.set(tile, { speciesIdx: rec.speciesIdx, viewX: rec.viewX, viewY: rec.viewY, felledTick: state.tick })
+          choppingTrees.delete(tile)
+        }
+        else if (state.tick - rec.lastTick > 90) {
+          choppingTrees.delete(tile)
+        }
+      }
+      for (const [tile, stump] of felledTreeStumps) {
+        if (state.tick - stump.felledTick >= 240 || mapObj[tile] !== 0 || bldAt[tile] !== 0) {
+          felledTreeStumps.delete(tile)
+        }
+      }
+    }
+    if (felledTreeStumps.size > 0 && z >= 0.55) {
+      const exp = viewer.explored
+      for (const [tile, stump] of felledTreeStumps) {
+        if (exp[tile] !== 1) continue
+        const changeKey = TREE_CHANGE_KEYS[TREE_CHANGE_SPECIES[stump.speciesIdx] ?? 0]!
+        const changeGroup = lookupDirect(changeKey)
+        if (!changeGroup || changeGroup.frames.length < 11) continue
+        const age = Math.max(0, state.tick - stump.felledTick)
+        const frameIdx = age < 75
+          ? 4 + Math.min(2, Math.floor((age / 75) * 3))
+          : 7 + Math.min(3, Math.floor(((age - 75) / 165) * 4))
+        scratchView.x = stump.viewX
+        scratchView.y = stump.viewY
+        drawFrame(changeGroup.frames[frameIdx]!, scratchView, 1, 1, changeGroup.image)
+      }
+    }
     // Refresh per-tick building overlay subsets once per tick/navigation (avoids scanning all buildings on every still/pan frame).
     const bScanKey = `${options.player}:${state.tick}:${state.navigation}:${state.nextId}`
     if (cachedBuildingScanSession !== session || cachedBuildingScanKey !== bScanKey) {
@@ -2752,15 +2933,19 @@ export function createRenderer(canvas: HTMLCanvasElement) {
       }
       case 'tree': {
         // Authentic 1998 0x5982 cast shadow under every tree (DAT 01 seqs 1,2,4,7,8,16,17).
-        const shHit = frameWithSource(`shadow:${item.sprite}`, 0)
+        const speciesIdx = item.sprite.charCodeAt(0) === 116 && item.sprite.charCodeAt(4) === 45 ? (item.sprite.charCodeAt(5) - 48) : 0
+        const shKey = speciesIdx >= 0 && speciesIdx < TREE_SHADOW_KEYS.length ? TREE_SHADOW_KEYS[speciesIdx]! : shadowKeyOf(item.sprite)
+        const shHit = frameWithSource(shKey, 0)
         if (shHit?.frame.width) drawFrame(shHit.frame, item.view, 1, 1, shHit.image)
         const chop = item.chopProgress
-        const speciesIdx = item.sprite.startsWith('tree-') ? Number(item.sprite.slice(5)) : 0
         if (chop !== undefined && chop > 0 && !frameReduceMotion) {
+          if (chop >= 0.45 && item.tile !== undefined) {
+            choppingTrees.set(item.tile, { speciesIdx: speciesIdx >= 0 && speciesIdx < TREE_CHANGE_SPECIES.length ? speciesIdx : 0, viewX: item.view.x, viewY: item.view.y, lastTick: lastStumpSweepTick })
+          }
           const px = camera.x + item.view.x * z, py = camera.y + item.view.y * z
           // Authentic 1998 tree-felling sequences (DAT 01:3, 6, 9, 18 frames 0..3: falling trunk).
           const changeIdx = TREE_CHANGE_SPECIES[speciesIdx] ?? 0
-          const changeGroup = lookupDirect(`tree-change-${changeIdx}`)
+          const changeGroup = lookupDirect(TREE_CHANGE_KEYS[changeIdx]!)
           if (changeGroup && changeGroup.frames.length >= 4) {
             const idx = Math.min(3, Math.floor(chop * 4))
             drawFrame(changeGroup.frames[idx]!, item.view, 1, 1, changeGroup.image)
@@ -2823,8 +3008,8 @@ export function createRenderer(canvas: HTMLCanvasElement) {
           return
         }
         // Authentic 1998 17-frame standing tree wind-sway loop (DAT 01:1,2,4,7,8,16,17) when in motion.
-        if (!frameReduceMotion && z >= 0.55 && item.sprite.startsWith('tree-')) {
-          const swayGroup = lookupDirect(`tree-fall-${speciesIdx}`)
+        if (!frameReduceMotion && z >= 0.55 && speciesIdx >= 0 && speciesIdx < TREE_SWAY_KEYS.length) {
+          const swayGroup = lookupDirect(TREE_SWAY_KEYS[speciesIdx]!)
           if (swayGroup && swayGroup.frames.length > 1) {
             const swayIdx = (Math.floor(frameTime * 0.0085) + (item.tile ?? 0) * 167) % swayGroup.frames.length
             drawFrame(swayGroup.frames[swayIdx]!, item.view, 1, 1, swayGroup.image)
@@ -2865,14 +3050,15 @@ export function createRenderer(canvas: HTMLCanvasElement) {
         const px = camera.x + item.view.x * z, py = camera.y + item.view.y * z
         const group = lookupDirect(item.sprite)
         const bSlug = buildingSlugOf(item.sprite)
+        const bCivId = civIdOfSprite(item.sprite)
         if (group?.frames.length) {
           // Authentic 1998 0x5982 cast shadow under every completed building.
-          const bShadow = frameWithSource(`shadow:${item.sprite}`, 0)
+          const bShadow = frameWithSource(shadowKeyOf(item.sprite), 0)
           if (bShadow?.frame.width) drawFrame(bShadow.frame, item.view, 1, 1, bShadow.image)
           // Active working windmills swap static building:mill for the animated 1998 rotating-sail sequence (no double blades).
           let drewAnimatedMill = false
           if ((bSlug === 'mill' || bSlug === 'windmill') && item.working && !frameReduceMotion && !item.suspended) {
-            const millKey = item.sprite.includes('amazon/') ? 'vfx:mill-amazon' : item.sprite.includes('egyptian/') ? 'vfx:mill-egyptian' : item.sprite.includes('asian/') ? 'vfx:mill-asian' : 'vfx:mill-roman'
+            const millKey = MILL_CIV_KEYS[bCivId]!
             const millSeed = (item.entity ?? 1) * 0.73
             const millHit = frameWithSource(millKey, Math.floor((frameTime * 0.008 + millSeed * 3) % 12)) ?? frameWithSource('vfx:mill-roman', Math.floor((frameTime * 0.008 + millSeed * 3) % 12))
             if (millHit?.frame.width) {
@@ -2883,11 +3069,10 @@ export function createRenderer(canvas: HTMLCanvasElement) {
           if (!drewAnimatedMill) drawFrame(group.frames[0]!, item.view, 1, 1, group.image)
           // Authentic 1998 faction temple offering bowl (DAT 13:46 / 23:47 / 33:49 / 43:49) layered inside the colonnade behind frames[1..].
           if ((bSlug === 'small-temple' || bSlug === 'big-temple' || bSlug === 'large-temple') && z >= 0.45) {
-            const templeCiv = item.sprite.includes('amazon/') ? 'amazon' : item.sprite.includes('egyptian/') ? 'egyptian' : item.sprite.includes('asian/') ? 'asian' : 'roman'
             const bowlIdx = item.working && !frameReduceMotion
               ? Math.floor((frameTime * 0.007 + (item.entity ?? 1) * 0.71) % 9)
               : 0
-            const bowlHit = frameWithSource(`vfx:brazier-${templeCiv}`, bowlIdx) ?? frameWithSource('vfx:brazier-roman', bowlIdx)
+            const bowlHit = frameWithSource(BRAZIER_CIV_KEYS[bCivId]!, bowlIdx) ?? frameWithSource('vfx:brazier-roman', bowlIdx)
             if (bowlHit?.frame.width) {
               drawFrame(bowlHit.frame, item.view, 1, 1, bowlHit.image)
             }
@@ -3012,12 +3197,13 @@ export function createRenderer(canvas: HTMLCanvasElement) {
             }
           }
           if (bSlug === 'small-tower' || bSlug === 'large-tower' || bSlug === 'castle' || bSlug === 'barracks' || bSlug === 'harbor') {
-            drawPlayerFlag('vfx:flag-roof', item.view.x + 2, item.view.y - 38, item.owner, item.entity ?? 1)
+            const roofOff = roofFlagAnchorFor(item.sprite, bSlug)
+            drawPlayerFlag('vfx:flag-roof', item.view.x + roofOff[0], item.view.y + roofOff[1], item.owner, item.entity ?? 1)
           }
           if ((bSlug === 'small-tower' || bSlug === 'large-tower' || bSlug === 'castle') && item.health !== undefined && item.health < 0.95) {
-            const gateCiv = item.sprite.includes('amazon/') ? 'amazon' : item.sprite.includes('egyptian/') ? 'egyptian' : item.sprite.includes('asian/') ? 'asian' : 'roman'
+            const gateKey = GATE_CIV_KEYS[bCivId]!
             const gateFrame = Math.min(5, Math.max(0, Math.floor((1 - item.health) * 6)))
-            const gateHit = frameWithSource(`vfx:gate-${gateCiv}`, gateFrame) ?? frameWithSource(`vfx:gate-${gateCiv}`, 0)
+            const gateHit = frameWithSource(gateKey, gateFrame) ?? frameWithSource(gateKey, 0)
             if (gateHit?.frame.width) {
               const gf = gateHit.frame
               ctx!.globalAlpha = 0.86
@@ -3618,7 +3804,7 @@ export function createRenderer(canvas: HTMLCanvasElement) {
             if (rampHit?.frame.width) drawFrame(rampHit.frame, item.view, 1, 1, rampHit.image)
           }
           // Overlay authentic 1998 player-colored billowing sail & mast onto vessels
-          const sailHit = frameWithSource(`${item.sprite}:sail`, item.frame)
+          const sailHit = frameWithSource(sailKeyOf(item.sprite), item.frame)
           if (sailHit?.frame.width) {
             const sf = sailHit.frame
             const maskHit = sf.torso ? frameByNumber(sf.torso, sf.frame) : null
@@ -4202,8 +4388,8 @@ export function createRenderer(canvas: HTMLCanvasElement) {
     popup,
     effect: triggerEffect,
     hasActivePings: () => pings.length > 0 || vfx.activeCount > 0 || vfx.activePopups > 0 || vfx.shake > 0.05,
-    setAssets(value: Atlas) { siegeArt.dispose(); settlementArt.dispose(); clearTinted(); overlayIcons.clear(); frameIndexCache.clear(); groupCache.clear(); directGroupCache.clear(); borderBodyCache = undefined; borderMaskCache = undefined; borderTintedCache = []; factionOverlayRequested.clear(); atlas = value; terrain.setAssets(value) },
-    setOverlay(overlay: AtlasOverlay | null) { if (atlas) atlas.overlay = overlay; clearTinted(); overlayIcons.clear(); frameIndexCache.clear(); groupCache.clear(); directGroupCache.clear(); borderBodyCache = undefined; borderMaskCache = undefined; borderTintedCache = [] },
+    setAssets(value: Atlas) { siegeArt.dispose(); settlementArt.dispose(); clearTinted(); overlayIcons.clear(); frameIndexCache.clear(); groupCache.clear(); directGroupCache.clear(); settlerKeyCache.clear(); borderBodyCache = undefined; borderMaskCache = undefined; borderTintedCache = []; factionOverlayRequested.clear(); atlas = value; terrain.setAssets(value) },
+    setOverlay(overlay: AtlasOverlay | null) { if (atlas) atlas.overlay = overlay; clearTinted(); overlayIcons.clear(); frameIndexCache.clear(); groupCache.clear(); directGroupCache.clear(); settlerKeyCache.clear(); borderBodyCache = undefined; borderMaskCache = undefined; borderTintedCache = [] },
     setPlayerSlots(slots: readonly number[]) { playerSlots = slots; ownerColors = []; borderTintedCache = []; terrain.clear() },
     setQuality(next: GraphicsQuality) { if (quality !== next) { quality = next; resize() } },
     getQuality: () => quality,
@@ -4214,7 +4400,9 @@ export function createRenderer(canvas: HTMLCanvasElement) {
     terrainMaterialMemory: terrain.materialMemory,
     dispose() {
       vfx.clear(); siegeArt.dispose(); settlementArt.dispose(); clearTinted()
-      frameIndexCache.clear(); groupCache.clear(); directGroupCache.clear()
+      frameIndexCache.clear(); groupCache.clear(); directGroupCache.clear(); settlerKeyCache.clear()
+      choppingTrees.clear(); felledTreeStumps.clear()
+      waterVisSession = null; wreckVisSession = null; floraVisSession = null
       borderBodyCache = undefined; borderMaskCache = undefined; borderTintedCache = []
       terrain.dispose(); waterFeatureIndex = null; ambientFloraIndex = null; coastalWreckIndex = null
       if (cloudShadowSprite) { cloudShadowSprite.width = 0; cloudShadowSprite.height = 0 }

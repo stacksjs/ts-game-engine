@@ -84,6 +84,22 @@ describe('music, effects, ambience, and localized voice scheduling (S3-087)', ()
     expect(backend.active.size).toBe(0)
   })
 
+  test('plays death audio based on the fallen soldier civilization in cross-faction battles', () => {
+    const backend = new RecordingAudioBackend()
+    const scheduler = new AudioScheduler(backend, { maxConcurrentSfx: 4, cooldownTicks: 0 })
+    scheduler.startMusic('roman', 0)
+    const civs = new Map<number, 'roman' | 'egyptian' | 'asian' | 'amazon'>([
+      [1, 'roman'],
+      [2, 'amazon'],
+    ])
+    const spatial = { center: { x: 10, y: 10 }, mapWidth: 32, radius: 16 }
+    scheduler.updateSession([
+      { tick: 10, player: 2, type: 'death', text: 'An Amazon soldier fell.', tile: 10 * 32 + 12 },
+      { tick: 12, player: 1, type: 'death', text: 'A Roman soldier fell.', tile: 10 * 32 + 11 },
+    ], 1, spatial, civs)
+    expect(backend.played.map(c => c.id)).toEqual(['music.roman', 'sfx.death-amazon', 'sfx.death-standard'])
+  })
+
   test('web audio backend retires one-shot cues before unlock while keeping headless loops controllable', () => {
     const backend = createWebAudioBackend()
     const scheduler = new AudioScheduler(backend, { maxConcurrentSfx: 1 })

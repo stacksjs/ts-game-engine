@@ -115,7 +115,7 @@ export async function loadPackedOverlay(indexUrl: string, lifetime?: AbortSignal
   const deadline = AbortSignal.timeout(30000)
   const signal = lifetime ? AbortSignal.any([lifetime, deadline]) : deadline
   try {
-    const idxRes = await fetch(indexUrl, { cache: 'no-cache', signal })
+    const idxRes = await fetch(indexUrl, { cache: 'default', signal })
     if (!idxRes.ok) return null
     const packed = await idxRes.json() as PackedAtlasManifest
     if (packed?.format !== 'columnar-v1' || !Array.isArray(packed.groups) || !packed.width || !packed.height || !packed.atlas) return null

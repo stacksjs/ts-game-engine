@@ -152,10 +152,70 @@ export const DOOR_FLAG_ANCHORS: Record<string, readonly [number, number]> = {
 }
 
 const DEFAULT_DOOR_FLAG: readonly [number, number] = [14, 8]
+const doorFlagCache = new Map<string, readonly [number, number]>()
+const smokeAnchorCache = new Map<string, readonly [number, number, boolean] | null>()
+const fortWindowCache = new Map<string, readonly (readonly [number, number, boolean])[] | undefined>()
+const roofFlagCache = new Map<string, readonly [number, number]>()
+
+function civPrefixOf(sprite: string): string {
+  if (sprite.startsWith('building:')) {
+    const c = sprite.charCodeAt(9)
+    if (c === 101 && sprite.startsWith('egyptian/', 9)) return 'egyptian/'
+    if (c === 97) {
+      if (sprite.startsWith('asian/', 9)) return 'asian/'
+      if (sprite.startsWith('amazon/', 9)) return 'amazon/'
+    }
+    return ''
+  }
+  if (sprite.includes('egyptian/')) return 'egyptian/'
+  if (sprite.includes('asian/')) return 'asian/'
+  if (sprite.includes('amazon/')) return 'amazon/'
+  return ''
+}
 
 export function doorFlagAnchorFor(sprite: string, slug: string): readonly [number, number] {
-  const prefix = sprite.includes('egyptian/') ? 'egyptian/' : sprite.includes('asian/') ? 'asian/' : sprite.includes('amazon/') ? 'amazon/' : ''
-  return (prefix ? DOOR_FLAG_ANCHORS[`${prefix}${slug}`] : undefined) ?? DOOR_FLAG_ANCHORS[slug] ?? DEFAULT_DOOR_FLAG
+  let hit = doorFlagCache.get(sprite)
+  if (hit !== undefined) return hit
+  const prefix = civPrefixOf(sprite)
+  hit = (prefix ? DOOR_FLAG_ANCHORS[`${prefix}${slug}`] : undefined) ?? DOOR_FLAG_ANCHORS[slug] ?? DEFAULT_DOOR_FLAG
+  doorFlagCache.set(sprite, hit)
+  return hit
+}
+
+// Per-civilization roof flagpole anchors [vx, vy] calibrated to the mast/spire
+// of Roman, Egyptian, Asian, and Amazon strongholds, barracks, and harbors.
+export const ROOF_FLAG_ANCHORS: Record<string, readonly [number, number]> = {
+  'small-tower': [2, -46],
+  'large-tower': [4, -64],
+  'castle': [-4, -84],
+  'barracks': [2, -40],
+  'harbor': [6, -42],
+  'egyptian/small-tower': [2, -52],
+  'egyptian/large-tower': [2, -68],
+  'egyptian/castle': [0, -78],
+  'egyptian/barracks': [4, -40],
+  'egyptian/harbor': [8, -42],
+  'asian/small-tower': [2, -48],
+  'asian/large-tower': [4, -74],
+  'asian/castle': [0, -82],
+  'asian/barracks': [0, -40],
+  'asian/harbor': [4, -40],
+  'amazon/small-tower': [0, -48],
+  'amazon/large-tower': [2, -68],
+  'amazon/castle': [-2, -80],
+  'amazon/barracks': [2, -40],
+  'amazon/harbor': [6, -42],
+}
+
+const DEFAULT_ROOF_FLAG: readonly [number, number] = [2, -38]
+
+export function roofFlagAnchorFor(sprite: string, slug: string): readonly [number, number] {
+  let hit = roofFlagCache.get(sprite)
+  if (hit !== undefined) return hit
+  const prefix = civPrefixOf(sprite)
+  hit = (prefix ? ROOF_FLAG_ANCHORS[`${prefix}${slug}`] : undefined) ?? ROOF_FLAG_ANCHORS[slug] ?? DEFAULT_ROOF_FLAG
+  roofFlagCache.set(sprite, hit)
+  return hit
 }
 
 // Exact original 1998/1999 Settlers III chimney smoke view offsets [vx, vy, withFire]
@@ -185,8 +245,12 @@ export const SMOKE_ANCHORS: Record<string, readonly [number, number, boolean]> =
 }
 
 export function smokeAnchorFor(sprite: string, slug: string): readonly [number, number, boolean] | null {
-  const prefix = sprite.includes('egyptian/') ? 'egyptian/' : sprite.includes('asian/') ? 'asian/' : sprite.includes('amazon/') ? 'amazon/' : ''
-  return (prefix ? SMOKE_ANCHORS[`${prefix}${slug}`] : undefined) ?? SMOKE_ANCHORS[slug] ?? null
+  let hit = smokeAnchorCache.get(sprite)
+  if (hit !== undefined) return hit
+  const prefix = civPrefixOf(sprite)
+  hit = (prefix ? SMOKE_ANCHORS[`${prefix}${slug}`] : undefined) ?? SMOKE_ANCHORS[slug] ?? null
+  smokeAnchorCache.set(sprite, hit)
+  return hit
 }
 
 // Exact original 1998/1999 Settlers III military fort window infantry garrison slots [ox, oy, looksRight]
@@ -207,6 +271,9 @@ export const FORT_WINDOW_SLOTS: Record<string, readonly (readonly [number, numbe
 }
 
 export function fortWindowSlotsFor(sprite: string, slug: string): readonly (readonly [number, number, boolean])[] | undefined {
-  const prefix = sprite.includes('egyptian/') ? 'egyptian/' : sprite.includes('asian/') ? 'asian/' : sprite.includes('amazon/') ? 'amazon/' : ''
-  return (prefix ? FORT_WINDOW_SLOTS[`${prefix}${slug}`] : undefined) ?? FORT_WINDOW_SLOTS[slug]
+  if (fortWindowCache.has(sprite)) return fortWindowCache.get(sprite)
+  const prefix = civPrefixOf(sprite)
+  const hit = (prefix ? FORT_WINDOW_SLOTS[`${prefix}${slug}`] : undefined) ?? FORT_WINDOW_SLOTS[slug]
+  fortWindowCache.set(sprite, hit)
+  return hit
 }

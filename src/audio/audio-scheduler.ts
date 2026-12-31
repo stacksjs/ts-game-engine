@@ -901,7 +901,12 @@ export class AudioScheduler {
   /** Local events retain identity. A network turn can replace the entire
    * bounded log with decoded objects. Match the overlapping suffix so that
    * a second event in the same tick is heard without replaying history. */
-  updateSession(events: readonly GameEvent[], player: number, spatial?: SpatialContext): void {
+  updateSession(
+    events: readonly GameEvent[],
+    player: number,
+    spatial?: SpatialContext,
+    playerCivilizations?: ReadonlyMap<number, Race>,
+  ): void {
     const last = this.history.at(-1)
     if (events.at(-1) === last) return
     let start = last ? events.lastIndexOf(last) + 1 : 0
@@ -917,11 +922,15 @@ export class AudioScheduler {
     this.history = events.slice()
     for (let i = start; i < events.length; i++) {
       const ev = events[i]!
-      if (ev.player !== player) continue
-      const base = cueForEvent(ev, this.settings.locale, this.currentRace)
+      const isOwn = ev.player === player
+      const isAudibleEnemyDeath = !isOwn && ev.type === 'death' && ev.tile !== undefined && !!spatial && !!playerCivilizations
+      if (!isOwn && !isAudibleEnemyDeath) continue
+      const civ = (playerCivilizations?.get(ev.player) ?? (isOwn ? this.currentRace : undefined))
+      const base = cueForEvent(ev, this.settings.locale, civ)
       if (!base) continue
       if (base.channel === 'sfx' && ev.tile !== undefined && spatial) {
         const pos = spatializeTile(ev.tile, spatial)
+        if (isAudibleEnemyDeath && pos.distance > 0.92) continue
         this.trigger({ ...base, pan: pos.pan, distance: pos.distance })
       }
       else {
